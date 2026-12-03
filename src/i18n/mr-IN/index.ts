@@ -35,7 +35,7 @@ export default {
         label: "पाठवा",
       },
       pay: {
-        label: "पैसे भरा",
+        label: "पैसे द्या",
       },
       swap: {
         label: "स्वॅप करा",
@@ -373,7 +373,7 @@ export default {
     p2pk_features: {
       title: "P2PK",
       description:
-        "P2PK-लॉक ई-कॅश मिळवण्यासाठी की-जोडी तयार करा. सूचना: ही सुविधा प्रायोगिक आहे. फक्त लहान रकमांसाठी वापरा. तुमच्या खाजगी की हरवल्या तर त्यांवर लॉक केलेले ई-कॅश कोणीही अनलॉक करू शकणार नाही.",
+        "P2PK-लॉक ई-कॅश मिळवण्यासाठी की-जोडी तयार करा. इशारा: ही सुविधा प्रायोगिक आहे. फक्त लहान रकमांसाठी वापरा. तुमच्या खाजगी की हरवल्या तर त्यांवर लॉक केलेले ई-कॅश कोणीही अनलॉक करू शकणार नाही.",
       generate_button: "की तयार करा",
       import_button: "nsec इम्पोर्ट करा",
       quick_access: {
@@ -395,7 +395,7 @@ export default {
           "सुरू केल्यास वॉलेट पार्श्वभूमीत नवीन इनव्हॉइस तपासेल. यामुळे वॉलेट जलद प्रतिसाद देते, पण तुमची ओळख पटवणे (फिंगरप्रिंटिंग) सोपे होते. न भरलेली इनव्हॉइस तुम्ही 'इनव्हॉइस' टॅबमध्ये स्वतः तपासू शकता.",
       },
       check_startup: {
-        toggle: "सुरुवातीला प्रलंबित इनव्हॉइस तपासा",
+        toggle: "वॉलेट सुरू होताना प्रलंबित इनव्हॉइस तपासा",
         description: "सुरू केल्यास वॉलेट सुरू होताच प्रलंबित इनव्हॉइस तपासेल.",
       },
       check_all: {
@@ -552,7 +552,7 @@ export default {
         reset_wallet: {
           button: "वॉलेट डेटा रीसेट करा",
           description:
-            "तुमचा वॉलेट डेटा रीसेट करा. सूचना: यामुळे सर्व काही पुसले जाईल! आधी बॅकअप नक्की घ्या.",
+            "तुमचा वॉलेट डेटा रीसेट करा. इशारा: यामुळे सर्व काही पुसले जाईल! आधी बॅकअप नक्की घ्या.",
           confirm_question: "तुम्हाला खरोखर तुमचा वॉलेट डेटा पुसायचा आहे का?",
           cancel: "रद्द करा",
           confirm: "वॉलेट पुसा",
@@ -575,9 +575,9 @@ export default {
     },
   },
   NoMintWarnBanner: {
-    title: "एका मिंटशी जोडा",
+    title: "एका मिंटशी कनेक्ट व्हा",
     subtitle:
-      "तुम्ही अजून कोणत्याही Cashu मिंटशी जोडलेले नाही. सुरुवात करण्यासाठी सेटिंग्जमध्ये मिंट URL जोडा किंवा नवीन मिंटकडून ई-कॅश मिळवा.",
+      "तुम्ही अजून कोणत्याही Cashu मिंटशी कनेक्ट केलेले नाही. सुरुवात करण्यासाठी सेटिंग्जमध्ये मिंट URL जोडा किंवा नवीन मिंटकडून ई-कॅश मिळवा.",
     actions: {
       add_mint: {
         label: "@:global.actions.add_mint.label",
@@ -813,12 +813,12 @@ export default {
     your_review: "तुमचे परीक्षण",
     no_reviews_to_display: "दाखवण्यासाठी कोणतेही परीक्षण नाही.",
     no_rating: "रेटिंग नाही",
-    out_of: "पैकी",
+    out_of: "/",
     rows: "परीक्षणे",
     sort: "क्रम",
     sort_options: {
       newest: "सर्वात नवीन",
-      oldest: "सर्वात जुने",
+      oldest: "सर्वात जुनी",
       highest: "सर्वाधिक",
       lowest: "सर्वात कमी",
     },
@@ -958,7 +958,7 @@ export default {
       overline: "मल्टी-मिंट स्वॅप",
       actions: {
         receove_to_trusted_mint: {
-          label: "विश्वासू मिंटमध्ये मिळवा",
+          label: "विश्वासार्ह मिंटमध्ये मिळवा",
         },
         swap: {
           label: "@:global.actions.swap.label",
@@ -969,10 +969,10 @@ export default {
         "लाइटनिंगद्वारे मिंटमध्ये पैसे स्वॅप करा. लक्षात ठेवा: लाइटनिंग शुल्कासाठी थोडी जागा ठेवा. येणारे पेमेंट यशस्वी न झाल्यास इनव्हॉइस स्वतः तपासा.",
       inputs: {
         from: {
-          label: "कडून",
+          label: "या मिंटमधून",
         },
         to: {
-          label: "कडे",
+          label: "या मिंटमध्ये",
         },
         amount: {
           label: "रक्कम ({ ticker })",
@@ -1123,21 +1123,21 @@ export default {
   SendPaymentRequest: {
     actions: {
       pay: {
-        label: "पैसे भरा",
+        label: "पैसे द्या",
       },
       pay_via: {
-        label: "{transport} द्वारे पैसे भरा",
+        label: "{transport} द्वारे पैसे द्या",
       },
     },
     info: {
-      pay_to: "{target} ला पैसे भरा",
+      pay_to: "{target} ला पैसे द्या",
       invalid_url: "अवैध URL",
     },
   },
   PaymentRequestInfo: {
     title_with_transport: "{transport} द्वारे पेमेंट विनंती",
     title: "पेमेंट विनंती",
-    subtitle: "{target} ला पैसे भरा",
+    subtitle: "{target} ला पैसे द्या",
     subtitle_fallback: "पेमेंट विनंती",
     invalid_url: "अवैध URL",
   },
@@ -1196,8 +1196,8 @@ export default {
     unknown_mint_info_text: "अनोळखी मिंट. हे टोकन मिळाल्यानंतर तो जोडला जाईल.",
     swap_section: {
       title: "स्वॅप",
-      source_label: "कडून",
-      destination_label: "कडे",
+      source_label: "या मिंटमधून",
+      destination_label: "या मिंटमध्ये",
       fee_info: "या स्वॅपवर लाइटनिंग नेटवर्क शुल्क लागेल.",
     },
     actions: {
@@ -1216,8 +1216,8 @@ export default {
         label_adding_mint: "मिंट जोडत आहे…",
       },
       swap: {
-        label: "विश्वासू मिंटमध्ये मिळवा",
-        tooltip_text: "विश्वासू मिंटमध्ये स्वॅप करा",
+        label: "विश्वासार्ह मिंटमध्ये मिळवा",
+        tooltip_text: "विश्वासार्ह मिंटमध्ये स्वॅप करा",
         caption: "{ value } स्वॅप करा",
         processing: "स्वॅप होत आहे...",
         failed: "स्वॅप अयशस्वी",
@@ -1254,7 +1254,7 @@ export default {
       caption: "P2PK की",
       description: "या कीवर लॉक केलेले ई-कॅश मिळवा",
       used_warning_text:
-        "सूचना: ही की आधी वापरली गेली आहे. चांगल्या गोपनीयतेसाठी नवीन की वापरा.",
+        "इशारा: ही की आधी वापरली गेली आहे. चांगल्या गोपनीयतेसाठी नवीन की वापरा.",
     },
     actions: {
       copy: {
@@ -1332,7 +1332,7 @@ export default {
       description:
         "NWC ने तुमचे वॉलेट दूरून चालवा. सुसंगत ॲपशी वॉलेट जोडण्यासाठी QR कोड दाबा.",
       warning_text:
-        "सूचना: ही कनेक्शन स्ट्रिंग ज्याच्याकडे असेल तो तुमच्या वॉलेटमधून पेमेंट करू शकतो. कोणालाही देऊ नका!",
+        "इशारा: ही कनेक्शन स्ट्रिंग ज्याच्याकडे असेल तो तुमच्या वॉलेटमधून पेमेंट करू शकतो. कोणालाही देऊ नका!",
     },
     actions: {
       copy: {
@@ -1478,8 +1478,8 @@ export default {
   },
   PayInvoiceDialog: {
     input_data: {
-      title: "लाइटनिंगने पैसे भरा",
-      title_bolt12: "लाइटनिंग Bolt12 ने पैसे भरा",
+      title: "लाइटनिंगने पैसे द्या",
+      title_bolt12: "लाइटनिंग Bolt12 ने पैसे द्या",
       inputs: {
         invoice_data: {
           label: "लाइटनिंग इनव्हॉइस किंवा ॲड्रेस",
@@ -1503,7 +1503,7 @@ export default {
     lnurlpay: {
       amount_exact_label: "{ payee } { value } { ticker } मागत आहेत",
       amount_range_label:
-        "{ payee } मागत आहेत{br}{ min } ते { max } { ticker } दरम्यान",
+        "{ payee } मागत आहेत{br}{ min } ते { max } { ticker } पर्यंत",
       sending_to_lightning_address: "{ address } ला पाठवत आहे",
       inputs: {
         amount: {
@@ -1537,7 +1537,7 @@ export default {
           label: "@:global.actions.close.label",
         },
         pay: {
-          label: "पैसे भरा",
+          label: "पैसे द्या",
           in_progress: "@:PayInvoiceDialog.invoice.processing_info_text",
           waiting_for_wallet: "वॉलेटची वाट पाहत आहे…",
           error: "त्रुटी",
@@ -1569,7 +1569,7 @@ export default {
     description:
       "या मिंटवर विश्वास असेल तरच जोडा. मिंट कधीही काम बंद करू शकतात.",
     unreachable_error_text:
-      "हा मिंट पोहोचण्याजोगा नाही. URL आणि तुमचे कनेक्शन तपासा, मग पुन्हा प्रयत्न करा.",
+      "या मिंटशी संपर्क होऊ शकला नाही. URL आणि तुमचे कनेक्शन तपासा, मग पुन्हा प्रयत्न करा.",
     inputs: {
       mint_url: {
         label: "@:global.inputs.mint_url.label",

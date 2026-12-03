@@ -740,7 +740,7 @@ export default {
   },
   WelcomeSlide3: {
     title: "आपकी सीड फ़्रेज़",
-    text: "अपनी सीड फ़्रेज़ किसी पासवर्ड मैनेजर में या कागज़ पर लिखकर रखें। अगर यह डिवाइस आपसे छूट जाए, तो पैसे वापस पाने का यही एकमात्र तरीका है।",
+    text: "अपनी सीड फ़्रेज़ किसी पासवर्ड मैनेजर में या कागज़ पर लिखकर रखें। अगर आप इस डिवाइस का इस्तेमाल न कर पाएँ, तो पैसे वापस पाने का यही एकमात्र तरीका है।",
     inputs: {
       seed_phrase: {
         label: "सीड फ़्रेज़",
@@ -813,7 +813,7 @@ export default {
     your_review: "आपकी समीक्षा",
     no_reviews_to_display: "दिखाने के लिए कोई समीक्षा नहीं।",
     no_rating: "कोई रेटिंग नहीं",
-    out_of: "में से",
+    out_of: "/",
     rows: "समीक्षाएँ",
     sort: "क्रम",
     sort_options: {
@@ -872,7 +872,7 @@ export default {
         label: "सभी चुनें",
       },
       deselect_all: {
-        label: "सभी हटाएँ",
+        label: "सभी का चयन हटाएँ",
       },
       restore: {
         label: "रीस्टोर करें",
@@ -898,7 +898,7 @@ export default {
         "अपनी सीड फ़्रेज़ से Nostr रिले पर रखे मिंट बैकअप खोजें। इससे पहले इस्तेमाल किए गए मिंट ढूँढने में मदद मिलेगी।",
       search_button: "मिंट बैकअप खोजें",
       select_all: "सभी चुनें",
-      deselect_all: "सभी हटाएँ",
+      deselect_all: "सभी का चयन हटाएँ",
       backed_up: "बैकअप हुआ",
       already_added: "पहले से जुड़ा",
       add_selected: "चुने गए जोड़ें ({count})",
@@ -970,10 +970,10 @@ export default {
         "लाइटनिंग के ज़रिए मिंट के बीच पैसे स्वैप करें। ध्यान दें: लाइटनिंग शुल्क के लिए कुछ गुंजाइश छोड़ें। अगर आने वाला भुगतान सफल न हो, तो इनवॉइस खुद जाँचें।",
       inputs: {
         from: {
-          label: "से",
+          label: "इस मिंट से",
         },
         to: {
-          label: "तक",
+          label: "इस मिंट में",
         },
         amount: {
           label: "राशि ({ ticker })",
@@ -1198,8 +1198,8 @@ export default {
       "अनजान मिंट। यह टोकन प्राप्त करने के बाद इसे जोड़ दिया जाएगा।",
     swap_section: {
       title: "स्वैप",
-      source_label: "से",
-      destination_label: "तक",
+      source_label: "इस मिंट से",
+      destination_label: "इस मिंट में",
       fee_info: "इस स्वैप पर लाइटनिंग नेटवर्क शुल्क लगेगा।",
     },
     actions: {
@@ -1387,7 +1387,7 @@ export default {
         label: "मिंट हटाएँ",
       },
       edit: {
-        label: "मिंट बदलें",
+        label: "मिंट एडिट करें",
       },
     },
   },
@@ -1505,7 +1505,7 @@ export default {
     lnurlpay: {
       amount_exact_label: "{ payee } { value } { ticker } माँग रहे हैं",
       amount_range_label:
-        "{ payee } माँग रहे हैं{br}{ min } से { max } { ticker } के बीच",
+        "{ payee } माँग रहे हैं{br}{ min } से { max } { ticker } तक",
       sending_to_lightning_address: "{ address } को भेजा जा रहा है",
       inputs: {
         amount: {
@@ -1548,7 +1548,7 @@ export default {
     },
   },
   EditMintDialog: {
-    title: "मिंट बदलें",
+    title: "मिंट एडिट करें",
     inputs: {
       nickname: {
         label: "उपनाम",
