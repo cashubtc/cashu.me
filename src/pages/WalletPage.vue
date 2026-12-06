@@ -252,7 +252,7 @@ import { useStorageStore } from "src/stores/storage";
 import ReceiveTokenDialog from "src/components/ReceiveTokenDialog.vue";
 import { useWelcomeStore } from "../stores/welcome";
 import { useTransactionWorkerStore } from "src/stores/transactionWorker";
-import { notifyError, notify } from "../js/notify";
+import { notifyApiError, notifyError, notify } from "src/js/notify";
 
 import {
   X as XIcon,
@@ -705,7 +705,7 @@ export default {
     // while onboarding is still pending.
     const hasSeed = !!this.mnemonic;
     if (hasSeed) {
-      this.initSigner();
+      void this.initSigner().catch((error) => notifyApiError(error));
     }
 
     // show welcome dialog

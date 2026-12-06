@@ -1,9 +1,7 @@
 import { defineStore } from "pinia";
+import { markRaw } from "vue";
 import NDK, {
   NDKEvent,
-  NDKSigner,
-  NDKNip07Signer,
-  NDKNip46Signer,
   NDKFilter,
   NDKPrivateKeySigner,
   NostrEvent,
@@ -13,7 +11,13 @@ import NDK, {
   NDKTag,
   ProfilePointer,
 } from "@nostr-dev-kit/ndk";
-import { nip04, nip19, nip44 } from "nostr-tools";
+import { nip04, nip19, nip44, type Event } from "nostr-tools";
+import {
+  connectNip46Signer,
+  createLocalNostrSigner,
+  getNip07Signer,
+  type NostrSignerSession,
+} from "src/js/nostr-signers";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js"; // already an installed dependency
 import { useWalletStore } from "./wallet";
 import { generateSecretKey, getPublicKey } from "nostr-tools";
@@ -45,6 +49,12 @@ type NostrEventLog = {
   created_at: number;
 };
 
+type ReadySigner = {
+  signer: NostrSignerSession;
+  pubkey: string;
+  save?: () => void;
+};
+
 export enum SignerType {
   NIP07 = "NIP07",
   NIP46 = "NIP46",
@@ -65,9 +75,8 @@ export const useNostrStore = defineStore("nostr", {
       "cashu.ndk.signerType",
       SignerType.SEED
     ),
-    nip07signer: {} as NDKNip07Signer,
     nip46Token: useLocalStorage<string>("cashu.ndk.nip46Token", ""),
-    nip46signer: {} as NDKNip46Signer,
+    nip46ClientKey: useLocalStorage<string>("cashu.ndk.nip46ClientKey", ""),
     privateKeySignerPrivateKey: useLocalStorage<string>(
       "cashu.ndk.privateKeySignerPrivateKey",
       ""
@@ -81,9 +90,9 @@ export const useNostrStore = defineStore("nostr", {
       ""
     ),
     seedSigner: {} as NDKPrivateKeySigner,
-    seedSignerPrivateKeyNsec: "",
-    privateKeySigner: {} as NDKPrivateKeySigner,
-    signer: {} as NDKSigner,
+    signer: null as NostrSignerSession | null,
+    signerRequest: null as AbortController | null,
+    signerInitialization: null as Promise<boolean> | null,
     initialized: false,
     lastEventTimestamp: useLocalStorage<number>(
       "cashu.ndk.lastEventTimestamp",
@@ -121,133 +130,168 @@ export const useNostrStore = defineStore("nostr", {
       this.connected = true;
     },
     initSignerIfNotSet: async function () {
-      if (!this.initialized) {
-        await this.initSigner();
+      if (!this.initialized) await this.initSigner();
+    },
+    initSigner: async function (): Promise<boolean> {
+      if (this.signerInitialization) return this.signerInitialization;
+      switch (this.signerType) {
+        case SignerType.NIP07:
+          return this.initNip07Signer();
+        case SignerType.NIP46:
+          return this.initNip46Signer();
+        case SignerType.PRIVATEKEY:
+          return this.initPrivateKeySigner();
+        default:
+          return this.initWalletSeedPrivateKeySigner();
       }
     },
-    initSigner: async function () {
-      if (this.signerType === SignerType.NIP07) {
-        await this.initNip07Signer();
-      } else if (this.signerType === SignerType.NIP46) {
-        await this.initNip46Signer();
-      } else if (this.signerType === SignerType.PRIVATEKEY) {
-        await this.initPrivateKeySigner();
-      } else {
-        await this.initWalletSeedPrivateKeySigner();
-      }
-      this.initialized = true;
+    selectSigner: function (
+      type: SignerType,
+      connect: (signal: AbortSignal) => Promise<ReadySigner>
+    ): Promise<boolean> {
+      this.signerRequest?.abort();
+      const request = markRaw(new AbortController());
+      this.signerRequest = request;
+      const pending = connect(request.signal)
+        .then(async (ready) => {
+          if (request.signal.aborted) {
+            await ready.signer.close?.();
+            return false;
+          }
+          const previous = this.signer;
+          ready.save?.();
+          this.signer = markRaw(ready.signer);
+          this.signerType = type;
+          this.pubkey = ready.pubkey;
+          this.initialized = true;
+          await previous?.close?.();
+          return true;
+        })
+        .catch((error) => {
+          if (!request.signal.aborted) throw error;
+          return false;
+        })
+        .finally(() => {
+          if (this.signerRequest === request) {
+            this.signerRequest = null;
+            this.signerInitialization = null;
+          }
+        });
+      this.signerInitialization = pending;
+      return pending;
     },
-    setSigner: function (signer: NDKSigner) {
-      this.signer = signer;
-      this.ndk = new NDK({ signer: signer, explicitRelayUrls: this.relays });
-    },
-    signDummyEvent: async function (): Promise<NDKEvent> {
-      const ndkEvent = new NDKEvent();
-      ndkEvent.kind = 1;
-      ndkEvent.content = "Hello, world!";
-      const sig = await ndkEvent.sign(this.signer);
-      console.log(`nostr signature: ${sig})`);
-      const eventString = JSON.stringify(ndkEvent.rawEvent());
-      console.log(`nostr event: ${eventString}`);
-      return ndkEvent;
+    signDummyEvent: async function (): Promise<Event> {
+      await this.initSignerIfNotSet();
+      if (!this.signer) throw new Error("No Nostr signer connected");
+      return this.signer.signEvent({
+        kind: 1,
+        content: "Hello, world!",
+        tags: [],
+        created_at: Math.floor(Date.now() / 1000),
+      });
     },
     setPubkey: function (pubkey: string) {
-      console.log("Setting pubkey to", pubkey);
       this.pubkey = pubkey;
     },
     checkNip07Signer: async function (): Promise<boolean> {
-      const signer = new NDKNip07Signer();
       try {
-        await signer.user();
-        return true;
-      } catch (e) {
+        const signer = await getNip07Signer();
+        return !!(await signer.getPublicKey());
+      } catch {
         return false;
       }
     },
-    initNip07Signer: async function () {
-      const signer = new NDKNip07Signer();
-      const user = await signer.blockUntilReady();
-      this.signerType = SignerType.NIP07;
-      this.setSigner(signer);
-      this.setPubkey(user.pubkey);
-    },
-    initNip46Signer: async function (nip46Token?: string) {
-      const ndk = new NDK({ explicitRelayUrls: this.relays });
-      if (!nip46Token && !this.nip46Token.length) {
-        nip46Token = (await prompt(
-          "Enter your NIP-46 connection string"
-        )) as string;
-        if (!nip46Token) {
-          return;
-        }
-        this.nip46Token = nip46Token;
-      } else {
-        if (nip46Token) {
-          this.nip46Token = nip46Token;
-        }
-      }
-      const signer = new NDKNip46Signer(ndk, this.nip46Token);
-      this.signerType = SignerType.NIP46;
-      this.setSigner(signer);
-      // If the backend sends an auth_url event, open that URL as a popup so the user can authorize the app
-      signer.on("authUrl", (url) => {
-        window.open(url, "auth", "width=600,height=600");
+    initNip07Signer: async function (): Promise<boolean> {
+      return this.selectSigner(SignerType.NIP07, async () => {
+        const signer = await getNip07Signer();
+        const pubkey = await signer.getPublicKey();
+        if (!pubkey) throw new Error("NIP-07 access was denied");
+        return { signer, pubkey };
       });
-      // wait until the signer is ready
-      const loggedinUser = await signer.blockUntilReady();
-      alert("You are now logged in as " + loggedinUser.npub);
-      this.setPubkey(loggedinUser.pubkey);
+    },
+    initNip46Signer: async function (nip46Token?: string): Promise<boolean> {
+      const token = (
+        nip46Token ||
+        this.nip46Token ||
+        prompt("Enter your NIP-46 connection string")
+      )?.trim();
+      if (!token) return false;
+
+      const clientKey = token === this.nip46Token ? this.nip46ClientKey : "";
+      const key = clientKey ? hexToBytes(clientKey) : generateSecretKey();
+      return this.selectSigner(SignerType.NIP46, async (signal) => {
+        const ready = await connectNip46Signer(
+          token,
+          this.relays,
+          key,
+          !!clientKey,
+          signal,
+          (url) => {
+            if (/^https?:\/\//i.test(url)) {
+              window.open(url, "auth", "width=600,height=600,noopener");
+            }
+          }
+        );
+        return {
+          ...ready,
+          save: () => {
+            this.nip46Token = token;
+            this.nip46ClientKey = bytesToHex(key);
+          },
+        };
+      });
     },
     resetNip46Signer: async function () {
       this.nip46Token = "";
-      await this.initWalletSeedPrivateKeySigner();
+      this.nip46ClientKey = "";
+      return this.initWalletSeedPrivateKeySigner();
     },
-    initPrivateKeySigner: async function (nsec?: string) {
-      let privateKeyBytes: Uint8Array;
-      if (!nsec && !this.privateKeySignerPrivateKey.length) {
-        nsec = (await prompt("Enter your nsec")) as string;
-        if (!nsec) {
-          return;
-        }
-        privateKeyBytes = nip19.decode(nsec).data as Uint8Array;
+    initPrivateKeySigner: async function (nsec?: string): Promise<boolean> {
+      const savedKey = this.privateKeySignerPrivateKey;
+      if (!nsec && !savedKey) nsec = prompt("Enter your nsec") ?? undefined;
+      if (!nsec && !savedKey) return false;
+
+      let key: Uint8Array;
+      if (nsec) {
+        const decoded = nip19.decode(nsec.trim());
+        if (decoded.type !== "nsec")
+          throw new Error("Enter a Nostr private key (nsec)");
+        key = decoded.data;
       } else {
-        if (nsec) {
-          privateKeyBytes = nip19.decode(nsec).data as Uint8Array;
-        } else {
-          privateKeyBytes = hexToBytes(this.privateKeySignerPrivateKey);
-        }
+        key = hexToBytes(savedKey);
       }
-      this.privateKeySigner = new NDKPrivateKeySigner(
-        this.privateKeySignerPrivateKey
-      );
-      this.privateKeySignerPrivateKey = bytesToHex(privateKeyBytes);
-      this.signerType = SignerType.PRIVATEKEY;
-      this.setSigner(this.privateKeySigner);
-      const publicKeyHex = getPublicKey(privateKeyBytes);
-      this.setPubkey(publicKeyHex);
+      return this.selectSigner(SignerType.PRIVATEKEY, async () => {
+        const signer = createLocalNostrSigner(key);
+        return {
+          signer,
+          pubkey: await signer.getPublicKey(),
+          save: () => {
+            this.privateKeySignerPrivateKey = bytesToHex(key);
+          },
+        };
+      });
     },
     resetPrivateKeySigner: async function () {
       this.privateKeySignerPrivateKey = "";
-      await this.initWalletSeedPrivateKeySigner();
+      return this.initWalletSeedPrivateKeySigner();
     },
     walletSeedGenerateKeyPair: async function () {
-      const walletStore = useWalletStore();
-      const sk = walletStore.seed.slice(0, 32);
-      const walletPublicKeyHex = getPublicKey(sk); // `pk` is a hex string
-      const walletPrivateKeyHex = bytesToHex(sk);
-      this.seedSignerPrivateKey = walletPrivateKeyHex;
-      this.seedSignerPublicKey = walletPublicKeyHex;
+      const key = useWalletStore().seed.slice(0, 32);
+      this.seedSignerPrivateKey = bytesToHex(key);
+      this.seedSignerPublicKey = getPublicKey(key);
       this.seedSigner = new NDKPrivateKeySigner(this.seedSignerPrivateKey);
+      return key;
     },
-    initWalletSeedPrivateKeySigner: async function () {
-      await this.walletSeedGenerateKeyPair();
-      // TODO: remove duplicate privateKeysigner
-      this.privateKeySigner = this.seedSigner;
-      this.signerType = SignerType.SEED;
-      this.setSigner(this.privateKeySigner);
-      this.setPubkey(this.seedSignerPublicKey);
+    initWalletSeedPrivateKeySigner: async function (): Promise<boolean> {
+      if (!useWalletStore().mnemonic) return false;
+      return this.selectSigner(SignerType.SEED, async () => {
+        const key = await this.walletSeedGenerateKeyPair();
+        const signer = createLocalNostrSigner(key);
+        return { signer, pubkey: await signer.getPublicKey() };
+      });
     },
     fetchEventsFromUser: async function () {
+      if (!this.connected) this.initNdkReadOnly();
       const filter: NDKFilter = { kinds: [1], authors: [this.pubkey] };
       return await this.ndk.fetchEvents(filter);
     },
