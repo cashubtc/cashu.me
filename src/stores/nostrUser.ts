@@ -1,27 +1,22 @@
 import { defineStore } from "pinia";
-import NDK, { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
 import { useLocalStorage } from "@vueuse/core";
-import { useNostrStore } from "./nostr";
+import { useNostrStore } from "src/stores/nostr";
 import Dexie from "dexie";
-
-type NostrProfile = {
-  name?: string;
-  display_name?: string;
-  picture?: string;
-  image?: string; // sometimes used instead of picture
-  about?: string;
-  nip05?: string;
-  lud16?: string;
-};
+import { sortEvents } from "nostr-tools";
+import {
+  fetchNostrProfile,
+  queryRelayEvents,
+  type NostrProfile,
+} from "src/js/nostr-relays";
 
 export const useNostrUserStore = defineStore("nostrUser", {
   state: () => ({
     pubkey: useLocalStorage<string>("cashu.nostrUser.pubkey", ""),
     profile: null as NostrProfile | null,
+    profilesByPubkey: new Map<string, NostrProfile>(),
     follows: [] as string[],
     wotHopsByPubkey: {} as Record<string, number>,
     lastUpdatedAt: 0,
-    ndkConnected: false,
     wotLoading: false,
     wotMaxHops: 2,
     profileRefreshIntervalSeconds: 60, // 1 minute
@@ -104,16 +99,13 @@ export const useNostrUserStore = defineStore("nostrUser", {
         : 0;
       this.dbInitialized = true;
     },
-    ensureNdk: function (): NDK {
-      // Use the global NDK instance managed by the nostr store to avoid stuck fetches
-      const nostr = useNostrStore();
-      if (!nostr.connected || !nostr.ndk) nostr.initNdkReadOnly();
-      return nostr.ndk as unknown as NDK;
-    },
     sleep: async function (ms: number) {
       return await new Promise<void>((resolve) => setTimeout(resolve, ms));
     },
     setPubkey: function (pubkey: string) {
+      if (this.pubkey !== pubkey) {
+        this.profile = this.profilesByPubkey.get(pubkey) ?? null;
+      }
       this.pubkey = pubkey || "";
     },
     updateUserProfile: async function (force = false) {
@@ -133,73 +125,53 @@ export const useNostrUserStore = defineStore("nostrUser", {
       this.lastUpdatedAt = now;
       await db.meta.put({ key: "lastUpdatedAt", value: now });
     },
-    fetchProfile: async function () {
-      if (!this.pubkey) return;
-      const ndk = this.ensureNdk();
-      const filter: NDKFilter = {
-        kinds: [NDKKind.Metadata],
-        authors: [this.pubkey],
-        limit: 1,
-      };
-      try {
-        console.log(`[nostrUser] Fetching kind:0 profile for ${this.pubkey}`);
-        const events = await ndk.fetchEvents(filter);
-        let latest: NDKEvent | undefined;
-        events.forEach((e) => {
-          if (!latest || (e.created_at || 0) > (latest.created_at || 0))
-            latest = e;
-        });
-        if (latest) {
-          try {
-            const content = JSON.parse(latest.content || "{}");
-            this.profile = content as NostrProfile;
-          } catch {}
-        }
-      } catch {}
+    fetchProfileFor: async function (
+      pubkey: string
+    ): Promise<NostrProfile | null> {
+      const profile = await fetchNostrProfile(useNostrStore().relays, pubkey);
+      if (profile) this.profilesByPubkey.set(pubkey, profile);
+      return this.profilesByPubkey.get(pubkey) ?? null;
     },
-    fetchFollowsOf: async function (pk: string): Promise<string[]> {
-      const ndk = this.ensureNdk();
-      const filter: NDKFilter = {
-        kinds: [NDKKind.Contacts],
-        authors: [pk],
+    fetchProfile: async function () {
+      const pubkey = this.pubkey;
+      if (!pubkey) return;
+      const profile = await this.fetchProfileFor(pubkey);
+      if (profile && this.pubkey === pubkey) this.profile = profile;
+    },
+    fetchFollowsOf: async function (
+      pubkey: string
+    ): Promise<string[] | undefined> {
+      const events = await queryRelayEvents(useNostrStore().relays, {
+        kinds: [3],
+        authors: [pubkey],
         limit: 1,
-      };
-      try {
-        console.log(`[nostrUser] Fetching follows (kind:3) for ${pk}`);
-        const events = await ndk.fetchEvents(filter);
-        let latest: NDKEvent | undefined;
-        events.forEach((e) => {
-          if (!latest || (e.created_at || 0) > (latest.created_at || 0))
-            latest = e;
-        });
-        if (!latest) return [];
-        const follows = (latest.tags || [])
-          .filter((t) => t[0] === "p" && typeof t[1] === "string")
-          .map((t) => t[1]);
-        console.log(`[nostrUser] Fetched ${follows.length} follows for ${pk}`);
-        return Array.from(new Set(follows));
-      } catch {
-        return [];
-      }
+      });
+      const [latest] = sortEvents(events);
+      if (!latest) return;
+      return [
+        ...new Set(
+          latest.tags
+            .filter(([name, value]) => name === "p" && value)
+            .map(([, value]) => value)
+        ),
+      ];
     },
     fetchFollows: async function () {
       await this.ensureDbInitialized();
-      if (!this.pubkey) return;
+      const pubkey = this.pubkey;
+      if (!pubkey) return;
       try {
-        console.log(`[nostrUser] Fetching follows (kind:3) for ${this.pubkey}`);
-        const follows = await this.fetchFollowsOf(this.pubkey);
-        this.follows = follows;
-        console.log(
-          `[nostrUser] Fetched ${follows.length} follows for ${this.pubkey}`
-        );
-        await db.follows.clear();
-        if (follows.length) {
+        const follows = await this.fetchFollowsOf(pubkey);
+        if (!follows || this.pubkey !== pubkey) return;
+        await db.transaction("rw", db.follows, async () => {
+          await db.follows.clear();
           await db.follows.bulkPut(follows.map((pk) => ({ pubkey: pk })));
-        }
+        });
+        this.follows = follows;
         // Immediately reflect 1-hop WOT with follows
         const next: Record<string, number> = { ...this.wotHopsByPubkey };
         for (const pk of follows) {
-          if (pk && pk !== this.pubkey) next[pk] = 1;
+          if (pk !== pubkey) next[pk] = 1;
         }
         this.wotHopsByPubkey = next;
         if (Object.keys(next).length) {
@@ -300,7 +272,7 @@ export const useNostrUserStore = defineStore("nostrUser", {
           for (let i = startIndex; i < hop1.length; i++) {
             if (this.wotCancelRequested) break;
             const pk1 = hop1[i];
-            const followsOfFollow = await this.fetchFollowsOf(pk1);
+            const followsOfFollow = (await this.fetchFollowsOf(pk1)) ?? [];
             for (const pk2 of followsOfFollow) {
               if (!pk2 || pk2 === source) continue;
               if (!(pk2 in wot)) wot[pk2] = 2;
