@@ -456,12 +456,6 @@ export default defineComponent({
     },
   },
   methods: {
-    ...mapActions(useNostrStore, [
-      "init",
-      "initNdkReadOnly",
-      "getUserPubkey",
-      "fetchEventsFromUser",
-    ]),
     ...mapActions(useP2PKStore, ["generateKeypair", "showKeyDetails"]),
     ...mapActions(useMintsStore, [
       "addMint",

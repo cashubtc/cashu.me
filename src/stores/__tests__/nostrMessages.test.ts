@@ -1,4 +1,3 @@
-import { NDKPrivateKeySigner, NDKUser } from "@nostr-dev-kit/ndk";
 import {
   Amount,
   getEncodedToken,
@@ -8,6 +7,7 @@ import {
 import {
   getEventHash,
   getPublicKey,
+  nip04,
   nip17,
   nip19,
   nip44,
@@ -93,10 +93,13 @@ it("exchanges NIP-04 messages with the pre-migration wire format", async () => {
   expect(targets).toEqual([relay]);
   expect(event).toMatchObject({ kind: 4, tags: [["p", recipient]] });
   expect(verifyEvent({ ...event })).toBe(true);
-  const oldRecipient = new NDKPrivateKeySigner(legacy.nip04.recipientKeyHex);
-  await expect(
-    oldRecipient.decrypt(new NDKUser({ pubkey: event.pubkey }), event.content)
-  ).resolves.toBe("Fixture reply");
+  expect(
+    nip04.decrypt(
+      utils.hexToBytes(legacy.nip04.recipientKeyHex),
+      event.pubkey,
+      event.content
+    )
+  ).toBe("Fixture reply");
 });
 
 it("receives a pre-migration gift wrap once across relays and reload", async () => {

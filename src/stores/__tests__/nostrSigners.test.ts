@@ -10,9 +10,10 @@ import {
   it,
   vi,
 } from "vitest";
+import legacy from "src/stores/__tests__/fixtures/nostr-signers.json";
 
 const { walletSeed } = vi.hoisted(() => ({
-  walletSeed: new Uint8Array(64).fill(1),
+  walletSeed: new Uint8Array(64),
 }));
 vi.mock("src/stores/wallet", () => ({
   useWalletStore: () => ({ mnemonic: "fixture", seed: walletSeed }),
@@ -39,7 +40,6 @@ const storageKeys = [
 ].map((key) => `cashu.ndk.${key}`);
 
 let nostr: typeof import("nostr-tools");
-let ndk: typeof import("@nostr-dev-kit/ndk");
 let store: typeof import("src/stores/nostr");
 
 type RpcRequest = { id: string; method: string; params: string[] };
@@ -61,26 +61,22 @@ class LocalSignerRelay {
 
   async handle(socket: RelaySocket, event: Event) {
     socket.receive(["OK", event.id, true, ""]);
-    const legacy = this.modern
-      ? undefined
-      : new ndk.NDKPrivateKeySigner(nostr.utils.bytesToHex(this.key));
-    const client = new ndk.NDKUser({ pubkey: event.pubkey });
     const conversation = nostr.nip44.v2.utils.getConversationKey(
       this.key,
       event.pubkey
     );
-    const text = legacy
-      ? await legacy.decrypt(client, event.content)
-      : nostr.nip44.v2.decrypt(event.content, conversation);
+    const text = this.modern
+      ? nostr.nip44.v2.decrypt(event.content, conversation)
+      : nostr.nip04.decrypt(this.key, event.pubkey, event.content);
     const request: RpcRequest = JSON.parse(text);
     this.requests.push({ ...request, client: event.pubkey, url: socket.url });
     if (!this.respond) return;
 
     const reply = async (result?: string, error?: string) => {
       const plain = JSON.stringify({ id: request.id, result, error });
-      const content = legacy
-        ? await legacy.encrypt(client, plain)
-        : nostr.nip44.v2.encrypt(plain, conversation);
+      const content = this.modern
+        ? nostr.nip44.v2.encrypt(plain, conversation)
+        : nostr.nip04.encrypt(this.key, event.pubkey, plain);
       const response = nostr.finalizeEvent(
         { kind: 24133, tags: [["p", event.pubkey]], content, created_at: 1 },
         this.key
@@ -100,13 +96,7 @@ class LocalSignerRelay {
       await reply(nostr.getPublicKey(accountKey));
     } else if (request.method === "sign_event") {
       const draft = JSON.parse(request.params[0]);
-      if (legacy) {
-        const signed = new ndk.NDKEvent(undefined, draft);
-        await signed.sign(legacy);
-        await reply(JSON.stringify(signed.rawEvent()));
-      } else {
-        await reply(JSON.stringify(nostr.finalizeEvent(draft, accountKey)));
-      }
+      await reply(JSON.stringify(nostr.finalizeEvent(draft, accountKey)));
     }
   }
 }
@@ -165,7 +155,11 @@ class RelaySocket {
 beforeAll(async () => {
   vi.stubGlobal("WebSocket", RelaySocket);
   nostr = await import("nostr-tools");
-  ndk = await import("@nostr-dev-kit/ndk");
+  walletSeed.set(
+    nostr.utils.hexToBytes(
+      legacy.seed.localStorage["cashu.ndk.seedSignerPrivateKey"]
+    )
+  );
   store = await import("src/stores/nostr");
 });
 
@@ -188,21 +182,35 @@ afterEach(async () => {
 afterAll(() => vi.unstubAllGlobals());
 
 it("preserves the seed identity and signs with a newly imported or saved private key", async () => {
+  const { signedEvent: seedEvent, localStorage: seedSettings } = legacy.seed;
+  const { signedEvent: importedEvent, localStorage: importedSettings } =
+    legacy.imported;
+  for (const [key, value] of Object.entries(seedSettings))
+    localStorage.setItem(key, value);
+  setActivePinia(createPinia());
   const user = store.useNostrStore();
-  const seedKey = walletSeed.slice(0, 32);
-  for (const key of [seedKey, accountKey]) {
-    const old = new ndk.NDKPrivateKeySigner(nostr.utils.bytesToHex(key));
-    const expectedPubkey = (await old.user()).pubkey;
-    const previous = new ndk.NDKEvent(undefined, template);
-    await previous.sign(old);
-    expect(nostr.verifyEvent(previous.rawEvent() as Event)).toBe(true);
-    if (key === seedKey) await user.initWalletSeedPrivateKeySigner();
-    else await user.initPrivateKeySigner(nostr.nip19.nsecEncode(key));
-    expect(user.pubkey).toBe(expectedPubkey);
-    const signed = await user.signer!.signEvent(template);
-    expect(signed.id).toBe(previous.id);
+  const expectSignature = async (event: Event) => {
+    const { kind, tags, content, created_at } = event;
+    const signed = await user.signer!.signEvent({
+      kind,
+      tags,
+      content,
+      created_at,
+    });
+    expect(nostr.verifyEvent({ ...event })).toBe(true);
+    expect(signed.id).toBe(event.id);
+    expect(user.pubkey).toBe(event.pubkey);
     expect(nostr.verifyEvent(signed)).toBe(true);
-  }
+  };
+  await user.initSignerIfNotSet();
+  await expectSignature(seedEvent);
+  expect(user.relays).toEqual(JSON.parse(seedSettings["cashu.nostr.relays"]));
+
+  const importedKey = nostr.utils.hexToBytes(
+    importedSettings["cashu.ndk.privateKeySignerPrivateKey"]
+  );
+  await user.initPrivateKeySigner(nostr.nip19.nsecEncode(importedKey));
+  await expectSignature(importedEvent);
 
   await nextTick();
   setActivePinia(createPinia());
@@ -210,10 +218,10 @@ it("preserves the seed identity and signs with a newly imported or saved private
   await restored.initSignerIfNotSet();
   expect(restored.signerType).toBe(store.SignerType.PRIVATEKEY);
   expect((await restored.signer!.signEvent(template)).pubkey).toBe(
-    nostr.getPublicKey(accountKey)
+    importedEvent.pubkey
   );
   await restored.resetPrivateKeySigner();
-  expect(restored.pubkey).toBe(nostr.getPublicKey(seedKey));
+  expect(restored.pubkey).toBe(seedEvent.pubkey);
 });
 
 it("delegates to NIP-07, keeps the selected account on denial, and switches back to seed", async () => {
@@ -240,10 +248,7 @@ it("delegates to NIP-07, keeps the selected account on denial, and switches back
   expect(user.signer).toBe(seedSigner);
   await expect(user.checkNip07Signer()).resolves.toBe(true);
   await user.initNip07Signer();
-  const extensionSigner = user.signer;
-  vi.spyOn(ndk.default.prototype, "connect").mockResolvedValue(undefined);
-  user.initNdkReadOnly();
-  expect(user.signer).toBe(extensionSigner);
+  expect(user.signerType).toBe(store.SignerType.NIP07);
   const signed = await user.signer!.signEvent(template);
   expect(extension.signEvent).toHaveBeenCalledWith(template);
   expect(signed.pubkey).toBe(nostr.getPublicKey(accountKey));

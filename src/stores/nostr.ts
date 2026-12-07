@@ -1,10 +1,5 @@
 import { defineStore } from "pinia";
 import { markRaw, watch, type WatchStopHandle } from "vue";
-import NDK, {
-  NDKFilter,
-  NDKPrivateKeySigner,
-  ProfilePointer,
-} from "@nostr-dev-kit/ndk";
 import {
   finalizeEvent,
   generateSecretKey,
@@ -71,13 +66,11 @@ export enum SignerType {
 
 export const useNostrStore = defineStore("nostr", {
   state: () => ({
-    connected: false,
     pubkey: useLocalStorage<string>("cashu.ndk.pubkey", ""),
     relays: useLocalStorage<string[]>(
       "cashu.nostr.relays",
       useSettingsStore().defaultNostrRelays
     ),
-    ndk: {} as NDK,
     signerType: useLocalStorage<SignerType>(
       "cashu.ndk.signerType",
       SignerType.SEED
@@ -111,32 +104,22 @@ export const useNostrStore = defineStore("nostr", {
     stopWatchingPaymentRequests: null as WatchStopHandle | null,
   }),
   getters: {
-    seedSigner: (state) => new NDKPrivateKeySigner(state.seedSignerPrivateKey),
     seedSignerPrivateKeyNsec: (state) => {
       const sk = hexToBytes(state.seedSignerPrivateKey);
       return nip19.nsecEncode(sk);
     },
-    nprofile: (state) => {
-      const profile: ProfilePointer = {
+    nprofile: (state) =>
+      nip19.nprofileEncode({
         pubkey: state.pubkey,
         relays: state.relays,
-      };
-      return nip19.nprofileEncode(profile);
-    },
-    seedSignerNprofile: (state) => {
-      const profile: ProfilePointer = {
+      }),
+    seedSignerNprofile: (state) =>
+      nip19.nprofileEncode({
         pubkey: state.seedSignerPublicKey,
         relays: state.relays,
-      };
-      return nip19.nprofileEncode(profile);
-    },
+      }),
   },
   actions: {
-    initNdkReadOnly: function () {
-      this.ndk = new NDK({ explicitRelayUrls: this.relays });
-      this.ndk.connect();
-      this.connected = true;
-    },
     initSignerIfNotSet: async function () {
       if (!this.initialized) await this.initSigner();
     },
@@ -297,12 +280,6 @@ export const useNostrStore = defineStore("nostr", {
         return { signer, pubkey: await signer.getPublicKey() };
       });
     },
-    fetchEventsFromUser: async function () {
-      if (!this.connected) this.initNdkReadOnly();
-      const filter: NDKFilter = { kinds: [1], authors: [this.pubkey] };
-      return await this.ndk.fetchEvents(filter);
-    },
-
     sendNip04DirectMessage: async function (
       recipient: string,
       message: string
