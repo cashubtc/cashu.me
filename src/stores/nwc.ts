@@ -1,14 +1,19 @@
 import { defineStore } from "pinia";
-import NDK, {
-  NDKEvent,
-  NDKFilter,
-  NDKPrivateKeySigner,
-  NDKKind,
-  NDKSubscription,
-} from "@nostr-dev-kit/ndk";
 import { useLocalStorage } from "@vueuse/core";
-import { bytesToHex } from "@noble/hashes/utils.js"; // already an installed dependency
-import { nip04, generateSecretKey, getPublicKey } from "nostr-tools";
+import { effectScope, markRaw, watch, type EffectScope } from "vue";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import {
+  finalizeEvent,
+  nip04,
+  generateSecretKey,
+  getPublicKey,
+  type Event,
+} from "nostr-tools";
+import {
+  publishRelayEvent,
+  queryRelayEvents,
+  subscribeToBackdatedRelayEvents,
+} from "src/js/nostr-relays";
 import { useMintsStore } from "./mints";
 import { useWalletStore, InvoiceHistory } from "./wallet";
 import { useProofsStore } from "./proofs";
@@ -82,8 +87,7 @@ export const useNWCStore = defineStore("nwc", {
       "lookup_invoice",
     ],
     blocking: false,
-    ndk: new NDK(),
-    subscriptions: [] as NDKSubscription[],
+    listenerScope: null as EffectScope | null,
     showNWCDialog: false,
     showNWCData: { connection: {} as NWCConnection, connectionString: "" },
   }),
@@ -331,36 +335,38 @@ export const useNWCStore = defineStore("nwc", {
     // ––––---------- NWC Connection ––––----------
     replyNWC: async function (
       result: NWCResult | NWCError,
-      event: NDKEvent,
-      conn: NWCConnection
+      event: Event,
+      conn: NWCConnection,
+      relays: readonly string[] = useNostrStore().relays
     ) {
-      // reply to NWC with result
-      const replyEvent = new NDKEvent(event.ndk);
-      replyEvent.kind = 23195;
-      console.log("### replying with", JSON.stringify(result));
-      replyEvent.content = await nip04.encrypt(
-        conn.walletPrivateKey,
-        event.author.pubkey,
-        JSON.stringify(result)
+      const key = hexToBytes(conn.walletPrivateKey);
+      const reply = finalizeEvent(
+        {
+          kind: NWCKind.NWCResponse,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [
+            ["p", event.pubkey],
+            ["e", event.id],
+          ],
+          content: await nip04.encrypt(
+            key,
+            event.pubkey,
+            JSON.stringify(result)
+          ),
+        },
+        key
       );
-      replyEvent.tags = [
-        ["p", event.author.pubkey],
-        ["e", event.id],
-      ];
-      console.log("### replyEvent", replyEvent);
-      console.log("### replying to", event.id);
-      // await this.ndk.publish(replyEvent);
-      await replyEvent.publish();
+      await publishRelayEvent(relays, reply);
     },
     parseNWCCommand: async function (
       command: string,
-      event: NDKEvent,
-      conn: NWCConnection
+      event: Event,
+      conn: NWCConnection,
+      relays?: readonly string[]
     ) {
       // parse command to JSON object {method: 'pay_invoice', params: {invoice: '1234'}}
       const nwcCommand: NWCCommand = JSON.parse(command);
       let result: NWCResult | NWCError;
-      console.log("### nwcCommand", nwcCommand);
       // parse "get_info" without params
       if (nwcCommand.method == "get_info") {
         result = await this.handleGetInfo(nwcCommand);
@@ -398,7 +404,7 @@ export const useNWCStore = defineStore("nwc", {
           error: { code: "NOT_IMPLEMENTED", message: "Method not supported" },
         } as NWCError;
       }
-      await this.replyNWC(result, event, conn);
+      await this.replyNWC(result, event, conn, relays);
     },
     getConnectionString: function (connection: NWCConnection) {
       const walletPublicKeyHex = connection.walletPublicKey;
@@ -408,144 +414,113 @@ export const useNWCStore = defineStore("nwc", {
         "&relay="
       )}&secret=${connectionSecretHex}`;
     },
-    generateNWCConnection: async function () {
-      let conn: NWCConnection;
-      // NOTE: we only support one connection for now
+    generateNWCConnection: function () {
+      // Only one connection is supported.
       if (!this.connections.length) {
-        const sk = generateSecretKey(); // `sk` is a Uint8Array
-        const walletPublicKeyHex = getPublicKey(sk); // `pk` is a hex string
-        const walletPrivateKeyHex = bytesToHex(sk);
-
-        const connectionSecret = generateSecretKey();
-        const connectionPublicKeyHex = getPublicKey(connectionSecret);
-        const connectionSecretHex = bytesToHex(connectionSecret);
-        conn = {
-          walletPublicKey: walletPublicKeyHex,
-          walletPrivateKey: walletPrivateKeyHex,
-          connectionSecret: connectionSecretHex,
-          connectionPublicKey: connectionPublicKeyHex,
-          allowanceLeft: 1000,
-        } as NWCConnection;
-        this.connections = this.connections.concat(conn);
-      } else {
-        conn = this.connections[0];
+        const walletKey = generateSecretKey();
+        const clientKey = generateSecretKey();
+        this.connections = [
+          {
+            walletPublicKey: getPublicKey(walletKey),
+            walletPrivateKey: bytesToHex(walletKey),
+            connectionSecret: bytesToHex(clientKey),
+            connectionPublicKey: getPublicKey(clientKey),
+            allowanceLeft: 1000,
+          },
+        ];
       }
-
-      const walletSigner = new NDKPrivateKeySigner(conn.walletPrivateKey);
-      // close and delete all old subscriptions
-      this.unsubscribeNWC();
-      const nostrStore = useNostrStore();
-      this.ndk = new NDK({
-        explicitRelayUrls: nostrStore.relays,
-        signer: walletSigner,
-      });
-      this.ndk.connect();
-
-      const nip47InfoEvent = new NDKEvent(this.ndk as NDK);
-      nip47InfoEvent.kind = NWCKind.NWCInfo;
-      nip47InfoEvent.content = this.supportedMethods.join(" ");
-      try {
-        // let's fetch the info event from the relay to see if we need to republish it
-        // use NWCKind.NWCInfo as an integer here
-        const filterInfoEvent: NDKFilter = {
-          kinds: [NWCKind.NWCInfo],
-          authors: [conn.walletPublicKey],
-        };
-        const eventsInfoEvent = await this.ndk.fetchEvents(filterInfoEvent);
-        if (eventsInfoEvent.size === 0) {
-          await nip47InfoEvent.publish();
-          console.log("### published nip47InfoEvent", nip47InfoEvent);
-        } else {
-          console.log("### nip47InfoEvent already published");
-        }
-      } catch (e) {
-        console.log("### could not publish nip47InfoEvent", nip47InfoEvent);
-        console.log("### error", e);
-      }
+      return this.connections[0];
     },
-    listenToNWCCommands: async function () {
-      // if (!this.connections.length) {
-      //   await this.generateNWCConnection()
-      // }
-      await this.generateNWCConnection();
-      // we only support one connection for now
-      const conn = this.connections[0];
+    listenToNWCCommands: function () {
+      if (this.listenerScope) return;
 
-      const currentUnitTime = Math.floor(Date.now() / 1000);
-      const subscribeSince = currentUnitTime - NWC_SUBSCRIPTION_WINDOW_SECONDS; // 24 hours
-      const filter = {
-        kinds: [NWCKind.NWCRequest as NDKKind],
-        since: subscribeSince,
-        authors: [conn.connectionPublicKey],
-        "#p": [conn.walletPublicKey],
-      } as NDKFilter;
-      const sub = this.ndk.subscribe(filter);
-      const nostrStore = useNostrStore();
-      console.log("### subscribing to NWC on relays: ", nostrStore.relays);
-      this.subscriptions.push(sub);
+      const nostr = useNostrStore();
+      const scope = markRaw(effectScope(true));
+      this.listenerScope = scope;
+      scope.run(() =>
+        watch(
+          () => (this.nwcEnabled ? [...nostr.relays] : null),
+          async (relays, _, onCleanup) => {
+            if (!relays) return;
+            const conn = this.generateNWCConnection();
+            const subscription = subscribeToBackdatedRelayEvents(
+              relays,
+              () => ({
+                kinds: [NWCKind.NWCRequest],
+                since:
+                  Math.floor(Date.now() / 1000) -
+                  NWC_SUBSCRIPTION_WINDOW_SECONDS,
+                authors: [conn.connectionPublicKey],
+                "#p": [conn.walletPublicKey],
+              }),
+              (event) => void this.receiveNWCRequest(event, conn, relays)
+            );
+            let active = true;
+            onCleanup(() => {
+              active = false;
+              void subscription.close();
+            });
 
-      sub.on("eose", () =>
-        console.log("All relays have reached the end of the event stream")
+            try {
+              const info = await queryRelayEvents(relays, {
+                kinds: [NWCKind.NWCInfo],
+                authors: [conn.walletPublicKey],
+                limit: 1,
+              });
+              if (!active || info.length) return;
+              const event = finalizeEvent(
+                {
+                  kind: NWCKind.NWCInfo,
+                  created_at: Math.floor(Date.now() / 1000),
+                  tags: [],
+                  content: this.supportedMethods.join(" "),
+                },
+                hexToBytes(conn.walletPrivateKey)
+              );
+              await publishRelayEvent(relays, event);
+            } catch {
+              console.error("Could not publish NWC info");
+            }
+          },
+          { immediate: true }
+        )
       );
-      sub.on("close", () => console.log("Subscription closed"));
+    },
+    receiveNWCRequest: async function (
+      event: Event,
+      conn: NWCConnection,
+      relays: readonly string[]
+    ) {
+      const now = Math.floor(Date.now() / 1000);
+      const expiration = event.tags.find(
+        ([name]) => name === "expiration"
+      )?.[1];
+      if (
+        !this.nwcEnabled ||
+        event.created_at < now - NWC_SUBSCRIPTION_WINDOW_SECONDS ||
+        Number(expiration) <= now
+      )
+        return;
+      const processed = (conn.processedRequestIds ??= []);
+      if (processed.includes(event.id)) return;
 
-      sub.on("event", async (event) => {
-        // console.log("### event", event)
-        // console.log('### event.kind', event.kind)
-        // console.log('### event.id', event.id)
-        // console.log('### event.author.pubkey', event.author.pubkey)
-        // console.log("### event.tagValue('p')", event.tagValue("p"))
-        // console.log("### event.tagValue('e')", event.tagValue("e"))
-        // console.log("### event.content", event.content)
-        if (event.kind != NWCKind.NWCRequest) {
-          return; // ignore non-NWC events
-        }
-        if (!this.nwcEnabled) {
-          console.log("### Received NWC command but NWC is disabled");
-          return;
-        }
-        if (
-          event.created_at <
-          currentUnitTime - NWC_SUBSCRIPTION_WINDOW_SECONDS
-        ) {
-          return; // ignore events older than 24 hours
-        }
-
-        // Initialize processedRequestIds array if not present on connection
-        if (!conn.processedRequestIds) {
-          conn.processedRequestIds = [];
-        }
-
-        // Check if we have already processed this event ID for this connection
-        if (conn.processedRequestIds.includes(event.id)) {
-          return;
-        }
-
-        // Track the processed request ID
-        conn.processedRequestIds.push(event.id);
-        if (conn.processedRequestIds.length > NWC_MAX_TRACKED_REQUEST_IDS) {
-          conn.processedRequestIds.shift();
-        }
-        // Re-assign to trigger Vue/Pinia LocalStorage watch
-        this.connections = [...this.connections];
-
-        console.log("### NWC request!");
-        console.log("### event", event);
-        const decryptedContent = await nip04.decrypt(
-          conn.connectionSecret,
-          conn.walletPublicKey,
+      try {
+        const command = nip04.decrypt(
+          hexToBytes(conn.walletPrivateKey),
+          event.pubkey,
           event.content
         );
-        // console.log("### decryptedContent", decryptedContent)
-        await this.parseNWCCommand(decryptedContent, event, conn);
-      });
+        processed.push(event.id);
+        if (processed.length > NWC_MAX_TRACKED_REQUEST_IDS) processed.shift();
+        this.connections = [...this.connections];
+        await this.parseNWCCommand(command, event, conn, relays);
+      } catch {
+        console.error("Could not process NWC request");
+      }
     },
     unsubscribeNWC: function () {
-      console.log("### unsubscribing from NWC");
-      for (const sub of this.subscriptions) {
-        sub.stop();
-      }
-      this.subscriptions = [];
+      this.listenerScope?.stop();
+      this.listenerScope = null;
     },
   },
 });

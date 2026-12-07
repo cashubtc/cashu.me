@@ -241,6 +241,42 @@ describe("Nostr relays", () => {
     expect(first.sent).toContainEqual(["CLOSE", first.request[1]]);
   });
 
+  it("reopens a backdated window after a disconnect and cancels retries on close", async () => {
+    const receive = vi.fn();
+    let since = 80;
+    const listener = relays.subscribeToBackdatedRelayEvents(
+      [firstRelay, secondRelay],
+      () => ({ kinds: [1059], since }),
+      receive
+    );
+    const first = await openRelay(firstRelay);
+    const second = await openRelay(secondRelay);
+    first.eose();
+    second.eose();
+    const current = signedEvent({ kind: 1059, created_at: 110 });
+    first.event(current);
+    first.disconnect();
+    since = 90;
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    const reconnected = await openRelay(firstRelay);
+    expect(reconnected.request[2]).toEqual({ kinds: [1059], since: 90 });
+    expect(second.request[2]).toEqual({ kinds: [1059], since: 80 });
+    const backdated = signedEvent({ kind: 1059, created_at: 95 });
+    reconnected.eose();
+    reconnected.event(backdated);
+    expect(receive.mock.calls.map(([event]) => event.id)).toEqual([
+      current.id,
+      backdated.id,
+    ]);
+
+    reconnected.disconnect();
+    await listener.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(RelaySocket.sockets.get(firstRelay)).toBe(reconnected);
+    expect(second.sent).toContainEqual(["CLOSE", second.request[1]]);
+  });
+
   it("publishes successfully on the first positive acknowledgment", async () => {
     const thirdRelay = "wss://third.example/";
     const note = signedEvent();

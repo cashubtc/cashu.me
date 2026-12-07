@@ -338,10 +338,9 @@ export default {
     ...mapWritableState(useMintsStore, ["addMintData", "showAddMintDialog"]),
     ...mapState(useWalletStore, ["mnemonic"]),
     ...mapState(useTokensStore, ["historyTokens"]),
-    ...mapState(usePRStore, ["enablePaymentRequest"]),
     ...mapWritableState(useCameraStore, ["camera", "hasCamera"]),
     ...mapWritableState(useP2PKStore, ["showP2PKDialog"]),
-    ...mapWritableState(useNWCStore, ["showNWCDialog", "nwcEnabled"]),
+    ...mapWritableState(useNWCStore, ["showNWCDialog"]),
     pendingPaymentsExist: function () {
       return this.payments.findIndex((payment) => payment.pending) !== -1;
     },
@@ -379,14 +378,7 @@ export default {
     ...mapActions(useCameraStore, ["closeCamera", "showCamera"]),
     ...mapActions(useNWCStore, ["listenToNWCCommands"]),
     ...mapActions(useNpubCashStore, ["initializeNpubCash"]),
-    ...mapActions(useNostrStore, [
-      "sendNip04DirectMessage",
-      "sendNip17DirectMessage",
-      "subscribeToNip04DirectMessages",
-      "subscribeToNip17DirectMessages",
-      "sendNip17DirectMessageToNprofile",
-      "initSigner",
-    ]),
+    ...mapActions(useNostrStore, ["initSigner", "startPaymentRequestListener"]),
     ...mapActions(useDexieStore, ["migrateToDexie"]),
     ...mapActions(useStorageStore, ["checkLocalStorage"]),
     ...mapActions(usePRStore, ["createPaymentRequest"]),
@@ -579,14 +571,6 @@ export default {
         }
       });
     },
-    handleVisibilityChange: function () {
-      if (document.visibilityState === "visible") {
-        console.log("### App brought to foreground, checking NWC...");
-        if (this.nwcEnabled) {
-          this.listenToNWCCommands();
-        }
-      }
-    },
   },
   watch: {},
 
@@ -596,16 +580,11 @@ export default {
     this.$nextTick(this.equalizeButtonWidths);
     // Add window resize listener to handle responsive layouts
     window.addEventListener("resize", this.equalizeButtonWidths);
-    document.addEventListener("visibilitychange", this.handleVisibilityChange);
   },
 
   beforeUnmount: function () {
     // Remove event listener when component is destroyed
     window.removeEventListener("resize", this.equalizeButtonWidths);
-    document.removeEventListener(
-      "visibilitychange",
-      this.handleVisibilityChange
-    );
   },
 
   created: async function () {
@@ -711,14 +690,8 @@ export default {
     // show welcome dialog
     this.showWelcomePage();
 
-    // listen to NWC commands if enabled
-    if (this.nwcEnabled) {
-      this.listenToNWCCommands();
-    }
-
-    if (this.enablePaymentRequest && hasSeed) {
-      this.subscribeToNip17DirectMessages();
-    }
+    this.listenToNWCCommands();
+    this.startPaymentRequestListener();
 
     // Start background transaction reconciliation.
     this.startTransactionWorker();

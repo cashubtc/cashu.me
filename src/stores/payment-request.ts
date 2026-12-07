@@ -429,8 +429,6 @@ export const usePRStore = defineStore("payment-request", {
       transport: PaymentRequestTransport,
       tokenStr: string
     ): Promise<boolean> {
-      console.log("payNostrPaymentRequest", request, tokenStr);
-      console.log("transport", transport);
       const nostrStore = useNostrStore();
       const decodedToken = await token.decodeFull(tokenStr);
       if (!decodedToken) {
@@ -442,15 +440,10 @@ export const usePRStore = defineStore("payment-request", {
         normalizeProofAmounts(token.getProofs(decodedToken)),
         { unit: token.getUnit(decodedToken) }
       );
-      try {
-        await nostrStore.sendNip17DirectMessageToNprofile(
-          transport.target,
-          paymentPayloadString
-        );
-      } catch (error) {
-        console.error("Error paying payment request:", error);
-        throw error;
-      }
+      await nostrStore.sendNip17DirectMessageToNprofile(
+        transport.target,
+        paymentPayloadString
+      );
       notifySuccess("Payment sent");
       return true;
     },

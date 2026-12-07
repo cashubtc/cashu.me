@@ -1,17 +1,24 @@
 import { defineStore } from "pinia";
-import { markRaw } from "vue";
+import { markRaw, watch, type WatchStopHandle } from "vue";
 import NDK, {
-  NDKEvent,
   NDKFilter,
   NDKPrivateKeySigner,
-  NostrEvent,
-  NDKKind,
-  NDKRelaySet,
-  NDKRelay,
-  NDKTag,
   ProfilePointer,
 } from "@nostr-dev-kit/ndk";
-import { nip04, nip19, nip44, type Event } from "nostr-tools";
+import {
+  finalizeEvent,
+  generateSecretKey,
+  getPublicKey,
+  nip04,
+  nip17,
+  nip19,
+  type Event,
+} from "nostr-tools";
+import {
+  publishRelayEvent,
+  subscribeToBackdatedRelayEvents,
+  subscribeToRelayEvents,
+} from "src/js/nostr-relays";
 import {
   connectNip46Signer,
   createLocalNostrSigner,
@@ -20,7 +27,6 @@ import {
 } from "src/js/nostr-signers";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js"; // already an installed dependency
 import { useWalletStore } from "./wallet";
-import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { useLocalStorage } from "@vueuse/core";
 import { useSettingsStore } from "./settings";
 import { useReceiveTokensStore } from "./receiveTokensStore";
@@ -36,13 +42,14 @@ import {
   notifyError,
   notifySuccess,
   notifyWarning,
-  notify,
 } from "../js/notify";
 import { i18n } from "src/boot/i18n";
 import { useSendTokensStore } from "./sendTokensStore";
 import { usePRStore } from "./payment-request";
 import token from "../js/token";
-import { HistoryToken } from "./tokens";
+
+const GIFT_WRAP_WINDOW_SECONDS = 2 * 24 * 60 * 60;
+const SEEN_EVENT_RETENTION_SECONDS = 10 * 24 * 60 * 60;
 
 type NostrEventLog = {
   id: string;
@@ -89,7 +96,6 @@ export const useNostrStore = defineStore("nostr", {
       "cashu.ndk.seedSignerPublicKey",
       ""
     ),
-    seedSigner: {} as NDKPrivateKeySigner,
     signer: null as NostrSignerSession | null,
     signerRequest: null as AbortController | null,
     signerInitialization: null as Promise<boolean> | null,
@@ -102,8 +108,10 @@ export const useNostrStore = defineStore("nostr", {
       "cashu.ndk.nip17EventIdsWeHaveSeen",
       []
     ),
+    stopWatchingPaymentRequests: null as WatchStopHandle | null,
   }),
   getters: {
+    seedSigner: (state) => new NDKPrivateKeySigner(state.seedSignerPrivateKey),
     seedSignerPrivateKeyNsec: (state) => {
       const sk = hexToBytes(state.seedSignerPrivateKey);
       return nip19.nsecEncode(sk);
@@ -275,17 +283,16 @@ export const useNostrStore = defineStore("nostr", {
       this.privateKeySignerPrivateKey = "";
       return this.initWalletSeedPrivateKeySigner();
     },
-    walletSeedGenerateKeyPair: async function () {
+    walletSeedGenerateKeyPair: function () {
       const key = useWalletStore().seed.slice(0, 32);
       this.seedSignerPrivateKey = bytesToHex(key);
       this.seedSignerPublicKey = getPublicKey(key);
-      this.seedSigner = new NDKPrivateKeySigner(this.seedSignerPrivateKey);
       return key;
     },
     initWalletSeedPrivateKeySigner: async function (): Promise<boolean> {
       if (!useWalletStore().mnemonic) return false;
       return this.selectSigner(SignerType.SEED, async () => {
-        const key = await this.walletSeedGenerateKeyPair();
+        const key = this.walletSeedGenerateKeyPair();
         const signer = createLocalNostrSigner(key);
         return { signer, pubkey: await signer.getPublicKey() };
       });
@@ -300,230 +307,143 @@ export const useNostrStore = defineStore("nostr", {
       recipient: string,
       message: string
     ) {
-      const randomPrivateKey = generateSecretKey();
-      const randomPublicKey = getPublicKey(randomPrivateKey);
-      // const randomPrivateKey = hexToBytes(this.seedSignerPrivateKey);
-      // const randomPublicKey = this.pubkey;
-      const ndk = new NDK({
-        explicitRelayUrls: this.relays,
-        signer: new NDKPrivateKeySigner(bytesToHex(randomPrivateKey)),
-      });
-      const event = new NDKEvent(ndk);
-      ndk.connect();
-      event.kind = NDKKind.EncryptedDirectMessage;
-      event.content = await nip04.encrypt(randomPrivateKey, recipient, message);
-      event.tags = [["p", recipient]];
-      event.sign();
+      const key = generateSecretKey();
+      const event = finalizeEvent(
+        {
+          kind: 4,
+          created_at: Math.floor(Date.now() / 1000),
+          tags: [["p", recipient]],
+          content: await nip04.encrypt(key, recipient, message),
+        },
+        key
+      );
       try {
-        await event.publish();
+        await publishRelayEvent(this.relays, event);
         notifySuccess("NIP-04 event published");
-      } catch (e) {
-        console.error(e);
+      } catch {
         notifyError("Could not publish NIP-04 event");
       }
     },
-    subscribeToNip04DirectMessages: async function () {
-      await this.walletSeedGenerateKeyPair();
-      await this.initNdkReadOnly();
-      let nip04DirectMessageEvents: Set<NDKEvent> = new Set();
-      const fetchEventsPromise = new Promise<Set<NDKEvent>>((resolve) => {
-        if (!this.lastEventTimestamp) {
-          this.lastEventTimestamp = Math.floor(Date.now() / 1000);
-        }
-        console.log(
-          `### Subscribing to NIP-04 direct messages to ${this.seedSignerPublicKey} since ${this.lastEventTimestamp}`
-        );
-        this.ndk.connect();
-        const sub = this.ndk.subscribe(
-          {
-            kinds: [NDKKind.EncryptedDirectMessage],
-            "#p": [this.seedSignerPublicKey],
-            since: this.lastEventTimestamp,
-          } as NDKFilter,
-          { closeOnEose: false, groupable: false }
-        );
-        sub.on("event", (event: NDKEvent) => {
-          console.log("event");
-          let content: string;
+    subscribeToNip04DirectMessages: function () {
+      const key = this.walletSeedGenerateKeyPair();
+      this.lastEventTimestamp ||= Math.floor(Date.now() / 1000);
+      return subscribeToRelayEvents(
+        this.relays,
+        {
+          kinds: [4],
+          "#p": [this.seedSignerPublicKey],
+          since: this.lastEventTimestamp,
+        },
+        async (event) => {
           try {
-            content = nip04.decrypt(
-              hexToBytes(this.seedSignerPrivateKey),
-              event.pubkey,
-              event.content
-            );
-          } catch (e) {
-            console.error("Could not decrypt NIP-04 DM:", e);
-            return;
+            const content = nip04.decrypt(key, event.pubkey, event.content);
+            this.lastEventTimestamp = Math.floor(Date.now() / 1000);
+            await this.parseMessageForEcash(content);
+          } catch {
+            console.error("Could not process NIP-04 message");
           }
-          console.log("NIP-04 DM from", event.pubkey);
-          console.log("Content:", content);
-          nip04DirectMessageEvents.add(event);
-          this.lastEventTimestamp = Math.floor(Date.now() / 1000);
-          this.parseMessageForEcash(content);
-        });
-      });
-      try {
-        nip04DirectMessageEvents = await fetchEventsPromise;
-      } catch (error) {
-        console.error("Error fetching contact events:", error);
-      }
+        }
+      );
     },
     sendNip17DirectMessageToNprofile: async function (
       nprofile: string,
       message: string
     ) {
-      const result = nip19.decode(nprofile);
-      const pubkey: string = (result.data as ProfilePointer).pubkey;
-      const relays: string[] | undefined = (result.data as ProfilePointer)
-        .relays;
-      this.sendNip17DirectMessage(pubkey, message, relays);
-    },
-    randomTimeUpTo2DaysInThePast: function () {
-      return Math.floor(Date.now() / 1000) - Math.floor(Math.random() * 172800);
+      const decoded = nip19.decode(nprofile);
+      if (decoded.type !== "nprofile")
+        throw new Error("Invalid Nostr recipient profile");
+      await this.sendNip17DirectMessage(
+        decoded.data.pubkey,
+        message,
+        decoded.data.relays
+      );
     },
     sendNip17DirectMessage: async function (
       recipient: string,
       message: string,
       relays?: string[]
     ) {
-      await this.walletSeedGenerateKeyPair();
-      const randomPrivateKey = generateSecretKey();
-      const randomPublicKey = getPublicKey(randomPrivateKey);
-
-      const dmEvent = new NDKEvent();
-      dmEvent.kind = 14;
-      dmEvent.content = message;
-      dmEvent.tags = [["p", recipient]];
-      dmEvent.created_at = Math.floor(Date.now() / 1000);
-      dmEvent.pubkey = this.seedSignerPublicKey;
-      dmEvent.id = dmEvent.getEventHash();
-      const dmEventString = JSON.stringify(await dmEvent.toNostrEvent());
-
-      const seedNdk = new NDK({
-        signer: this.seedSigner,
-        explicitRelayUrls: this.relays,
-      });
-      const sealEvent = new NDKEvent(seedNdk);
-      sealEvent.kind = 13;
-      sealEvent.content = nip44.v2.encrypt(
-        dmEventString,
-        nip44.v2.utils.getConversationKey(
-          hexToBytes(this.seedSignerPrivateKey),
-          recipient
-        )
+      const key = this.walletSeedGenerateKeyPair();
+      const event = nip17.wrapEvent(
+        key,
+        { publicKey: recipient },
+        message,
+        undefined,
+        undefined,
+        Math.floor(Date.now() / 1000)
       );
-      sealEvent.created_at = this.randomTimeUpTo2DaysInThePast();
-      sealEvent.pubkey = this.seedSignerPublicKey;
-      sealEvent.id = sealEvent.getEventHash();
-      sealEvent.sig = await sealEvent.sign();
-      const sealEventString = JSON.stringify(await sealEvent.toNostrEvent());
-
-      const randomNdk = new NDK({
-        explicitRelayUrls: relays ?? this.relays,
-        signer: new NDKPrivateKeySigner(bytesToHex(randomPrivateKey)),
-      });
-      const wrapEvent = new NDKEvent(randomNdk);
-      wrapEvent.kind = 1059;
-      wrapEvent.tags = [["p", recipient]];
-      wrapEvent.content = nip44.v2.encrypt(
-        sealEventString,
-        nip44.v2.utils.getConversationKey(randomPrivateKey, recipient)
-      );
-      wrapEvent.created_at = this.randomTimeUpTo2DaysInThePast();
-      wrapEvent.pubkey = randomPublicKey;
-      wrapEvent.id = wrapEvent.getEventHash();
-      wrapEvent.sig = await wrapEvent.sign();
-
       try {
-        randomNdk.connect();
-        await wrapEvent.publish();
-      } catch (e) {
-        console.error(e);
-        notifyError("Could not publish NIP-17 event");
+        await publishRelayEvent(relays?.length ? relays : this.relays, event);
+      } catch (error) {
+        throw new Error("Could not publish NIP-17 event", { cause: error });
       }
     },
-    subscribeToNip17DirectMessages: async function () {
-      await this.walletSeedGenerateKeyPair();
-      await this.initNdkReadOnly();
-      let nip17DirectMessageEvents: Set<NDKEvent> = new Set();
-      const fetchEventsPromise = new Promise<Set<NDKEvent>>((resolve) => {
-        if (!this.lastEventTimestamp) {
-          this.lastEventTimestamp = Math.floor(Date.now() / 1000);
-        }
-        const since = this.lastEventTimestamp - 172800; // last 2 days
-        console.log(
-          `### Subscribing to NIP-17 direct messages to ${this.seedSignerPublicKey} since ${since}`
-        );
-        this.ndk.connect();
-        const sub = this.ndk.subscribe(
-          {
-            kinds: [1059 as NDKKind],
-            "#p": [this.seedSignerPublicKey],
-            since: since,
-          } as NDKFilter,
-          { closeOnEose: false, groupable: false }
-        );
-
-        sub.on("event", (wrapEvent: NDKEvent) => {
-          const eventLog = {
-            id: wrapEvent.id,
-            created_at: wrapEvent.created_at,
-          } as NostrEventLog;
-          if (this.nip17EventIdsWeHaveSeen.find((e) => e.id === wrapEvent.id)) {
-            // console.log(`### Already seen NIP-17 event ${wrapEvent.id} (time: ${wrapEvent.created_at})`);
+    subscribeToNip17DirectMessages: function () {
+      const key = this.walletSeedGenerateKeyPair();
+      const pubkey = this.seedSignerPublicKey;
+      this.lastEventTimestamp ||= Math.floor(Date.now() / 1000);
+      return subscribeToBackdatedRelayEvents(
+        this.relays,
+        () => ({
+          kinds: [1059],
+          "#p": [pubkey],
+          since: this.lastEventTimestamp - GIFT_WRAP_WINDOW_SECONDS,
+        }),
+        async (event) => {
+          if (this.nip17EventIdsWeHaveSeen.some(({ id }) => id === event.id))
             return;
-          } else {
-            console.log(`### New event ${wrapEvent.id}`);
-            this.nip17EventIdsWeHaveSeen.push(eventLog);
-            // remove all events older than 10 days to keep the list small
-            const fourDaysAgo =
-              Math.floor(Date.now() / 1000) - 10 * 24 * 60 * 60;
-            this.nip17EventIdsWeHaveSeen = this.nip17EventIdsWeHaveSeen.filter(
-              (e) => e.created_at > fourDaysAgo
-            );
-          }
-          let dmEvent: NDKEvent;
-          let content: string;
           try {
-            const wappedContent = nip44.v2.decrypt(
-              wrapEvent.content,
-              nip44.v2.utils.getConversationKey(
-                hexToBytes(this.seedSignerPrivateKey),
-                wrapEvent.pubkey
-              )
+            const rumor = nip17.unwrapEvent(event, key);
+            if (rumor.kind !== 14) return;
+            const now = Math.floor(Date.now() / 1000);
+            this.nip17EventIdsWeHaveSeen = this.nip17EventIdsWeHaveSeen.filter(
+              ({ created_at }) =>
+                created_at > now - SEEN_EVENT_RETENTION_SECONDS
             );
-            const sealEvent = JSON.parse(wappedContent) as NostrEvent;
-            const dmEventString = nip44.v2.decrypt(
-              sealEvent.content,
-              nip44.v2.utils.getConversationKey(
-                hexToBytes(this.seedSignerPrivateKey),
-                sealEvent.pubkey
-              )
-            );
-            dmEvent = JSON.parse(dmEventString) as NDKEvent;
-            content = dmEvent.content;
-            console.log("### NIP-17 DM from", dmEvent.pubkey);
-            console.log("Content:", content);
-          } catch (e) {
-            console.error(e);
-            return;
+            this.nip17EventIdsWeHaveSeen.push({
+              id: event.id,
+              created_at: event.created_at,
+            });
+            this.lastEventTimestamp = now;
+            await this.parseMessageForEcash(rumor.content);
+          } catch {
+            console.error("Could not process NIP-17 message");
           }
-          nip17DirectMessageEvents.add(dmEvent);
-          this.lastEventTimestamp = Math.floor(Date.now() / 1000);
-          this.parseMessageForEcash(content);
-        });
-      });
-      try {
-        nip17DirectMessageEvents = await fetchEventsPromise;
-      } catch (error) {
-        console.error("Error fetching contact events:", error);
-      }
+        }
+      );
+    },
+    startPaymentRequestListener: function () {
+      if (this.stopWatchingPaymentRequests) return;
+      const requests = usePRStore();
+      const wallet = useWalletStore();
+      this.stopWatchingPaymentRequests = watch(
+        () =>
+          [
+            requests.enablePaymentRequest,
+            wallet.mnemonic,
+            ...this.relays,
+          ] as const,
+        ([enabled, mnemonic], _, onCleanup) => {
+          if (!enabled || !mnemonic) return;
+          const subscription = this.subscribeToNip17DirectMessages();
+          onCleanup(() => void subscription.close());
+        },
+        { immediate: true }
+      );
+    },
+    stopPaymentRequestListener: function () {
+      this.stopWatchingPaymentRequests?.();
+      this.stopWatchingPaymentRequests = null;
     },
     parseMessageForEcash: async function (message: string) {
-      // first check if the message is a NUT-18 payment payload
+      let payload: ReturnType<typeof PaymentRequest.decodePayload> | undefined;
       try {
-        const payload = PaymentRequest.decodePayload(message);
-        if (payload) {
+        payload = PaymentRequest.decodePayload(message);
+      } catch {
+        // Plain ecash messages do not use the NUT-18 payload format.
+      }
+      if (payload) {
+        try {
           const receiveStore = useReceiveTokensStore();
           const prStore = usePRStore();
           const sendTokensStore = useSendTokensStore();
@@ -584,16 +504,14 @@ export const useNostrStore = defineStore("nostr", {
             prStore.showPRDialog = false;
             receiveStore.showReceiveTokens = true;
           }
-          return;
+        } catch {
+          // Leave failed payment handling to the receive flow.
         }
-      } catch (e) {
-        // console.log("### parsing message for ecash failed");
         return;
       }
 
-      console.log("### parsing message for ecash", message);
       const receiveStore = useReceiveTokensStore();
-      const words = message.split(" ");
+      const words = message.split(/\s+/);
       const tokens = words.filter((word) => {
         return word.startsWith("cashuA") || word.startsWith("cashuB");
       });

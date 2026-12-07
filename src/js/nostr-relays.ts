@@ -70,6 +70,45 @@ export function subscribeToRelayEvents(
   };
 }
 
+export function subscribeToBackdatedRelayEvents(
+  relays: readonly string[],
+  filter: () => Filter,
+  onevent: (event: Event) => void
+) {
+  // Backdated events need the full receive window when a relay reconnects.
+  const livePool = new SimplePool();
+  let closing: Promise<void> | undefined;
+  const stops = relayUrls(relays).map((url) => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const subscribe = () =>
+      livePool.subscribeMany([url], filter(), {
+        onevent(event) {
+          if (!closing) onevent(event);
+        },
+        onclose() {
+          if (!closing) {
+            retry = setTimeout(() => {
+              subscription = subscribe();
+            }, 10_000);
+          }
+        },
+      });
+    let subscription = subscribe();
+    return () => {
+      clearTimeout(retry);
+      return subscription.close();
+    };
+  });
+
+  return {
+    close() {
+      return (closing ??= Promise.all(stops.map((stop) => stop())).then(() =>
+        livePool.destroy()
+      ));
+    },
+  };
+}
+
 export async function publishRelayEvent(
   relays: readonly string[],
   event: Event

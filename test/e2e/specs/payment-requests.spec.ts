@@ -1,9 +1,19 @@
 import {
+  decodePaymentRequest,
   getEncodedToken,
   PaymentRequest,
   PaymentRequestTransportType,
   type PaymentRequestPayload,
 } from "@cashu/cashu-ts";
+import type { WebSocketRoute } from "@playwright/test";
+import {
+  matchFilter,
+  nip17,
+  nip19,
+  verifyEvent,
+  type Event,
+  type Filter,
+} from "nostr-tools";
 import { expect, test } from "../fixtures/test";
 import { MINT_A_URL } from "../fixtures/mint";
 import { disableAutomaticChecks } from "../fixtures/ui";
@@ -136,6 +146,179 @@ test("Cashu payment request persists pending and redeemed outgoing history", asy
     await expect.poll(() => sender.balanceSats()).toBe(79);
   } finally {
     await context.close();
+  }
+});
+
+test("delivers a Nostr payment request after relay acceptance and receives it once", async ({
+  page,
+  browser,
+}) => {
+  const sender = new WalletUi(page);
+  const receiverContext = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+  });
+  const receiver = new WalletUi(await receiverContext.newPage());
+  const relays = [
+    "wss://recipient-one.example/",
+    "wss://recipient-two.example/",
+  ];
+  const listeners = new Map<
+    string,
+    { socket: WebSocketRoute; id: string; filter: Filter }
+  >();
+  const sent: { socket: WebSocketRoute; event: Event }[] = [];
+
+  try {
+    await sender.onboard(MINT_A_URL);
+    await receiver.onboard(MINT_A_URL);
+    await sender.mintBolt11(100);
+    await disableAutomaticChecks(sender);
+    await receiver.page.addInitScript((urls) => {
+      localStorage.setItem("cashu.nostr.relays", JSON.stringify(urls));
+    }, relays);
+    await receiver.page.routeWebSocket("wss://**/*", (socket) => {
+      const url = socket.url();
+      if (!relays.includes(url)) return socket.close();
+      socket.onClose(() => {
+        if (listeners.get(url)?.socket === socket) listeners.delete(url);
+      });
+      socket.onMessage((message) => {
+        const [type, id, filter] = JSON.parse(message.toString()) as [
+          string,
+          string,
+          Filter
+        ];
+        if (type === "REQ") {
+          listeners.set(url, { socket, id, filter });
+          socket.send(JSON.stringify(["EOSE", id]));
+        }
+        if (type === "CLOSE" && listeners.get(url)?.socket === socket)
+          listeners.delete(url);
+      });
+    });
+    await page.routeWebSocket("wss://**/*", (socket) => {
+      if (!relays.includes(socket.url())) return socket.close();
+      socket.onMessage((message) => {
+        const [type, event] = JSON.parse(message.toString()) as [string, Event];
+        if (type === "EVENT") sent.push({ socket, event });
+      });
+    });
+
+    await receiver.home("History");
+    await expect.poll(() => listeners.size).toBe(2);
+    await receiver.openReceive("ecash");
+    await receiver.page.getByText("Request", { exact: true }).click();
+    await receiver.page.getByRole("button", { name: /Add amount/i }).click();
+    await receiver.page
+      .getByPlaceholder("Enter amount", { exact: true })
+      .fill("21");
+    await receiver.page
+      .getByPlaceholder("Enter amount", { exact: true })
+      .press("Enter");
+    await receiver.page
+      .getByRole("button", { name: "Copy", exact: true })
+      .click();
+    const encoded = await receiver.page.evaluate(() =>
+      navigator.clipboard.readText()
+    );
+    const request = decodePaymentRequest(encoded);
+    const target = nip19.decode(request.transport![0].target);
+    if (target.type !== "nprofile")
+      throw new Error("Expected a Nostr payment request");
+    expect(target.data.relays).toEqual(relays);
+    await receiver.closeFullscreenDialog();
+
+    await enterRequest(sender, encoded);
+    await page.getByRole("button", { name: "Pay", exact: true }).click();
+    const success = page
+      .locator(".q-notification")
+      .filter({ hasText: "Payment sent" });
+    await expect.poll(() => sent.length).toBe(2);
+    await expect(success).toHaveCount(0);
+    for (const { socket, event } of sent) {
+      socket.send(
+        JSON.stringify(["OK", event.id, false, "blocked: fixture rejection"])
+      );
+    }
+    await expect(
+      page
+        .locator(".q-notification")
+        .filter({ hasText: "Could not pay request" })
+    ).toBeVisible();
+    await sender.closeFullscreenDialog();
+    await sender.home("History");
+    const outgoing = page
+      .getByTestId("history-row")
+      .filter({ hasText: "Ecash" });
+    await expect(outgoing).toHaveCount(1);
+    await expect(outgoing).toContainText("Pending");
+    await outgoing.getByTestId("history-details").click();
+    await page
+      .getByRole("button", { name: "Pay via Nostr", exact: true })
+      .click();
+    await expect.poll(() => sent.length).toBe(4);
+    const [accepted, other] = sent.slice(2);
+    expect(accepted.event.id).toBe(other.event.id);
+    expect(verifyEvent(accepted.event)).toBe(true);
+    await expect(success).toHaveCount(0);
+    other.socket.send(
+      JSON.stringify([
+        "OK",
+        other.event.id,
+        false,
+        "blocked: fixture rejection",
+      ])
+    );
+    accepted.socket.send(JSON.stringify(["OK", accepted.event.id, true, ""]));
+    await expect(success).toBeVisible();
+    await expect.poll(() => sender.balanceSats()).toBe(79);
+
+    const deliver = (event: Event) => {
+      expect(listeners.size).toBe(2);
+      for (const { socket, id, filter } of listeners.values()) {
+        expect(matchFilter(filter, event)).toBe(true);
+        socket.send(JSON.stringify(["EVENT", id, event]));
+      }
+    };
+    deliver(accepted.event);
+    await receiver.page.getByTestId("receive-ecash").click();
+    await expect.poll(() => receiver.balanceSats()).toBe(21);
+    const matchedRequests = JSON.parse(
+      (await receiver.stored("cashu.pr.ours")) ?? "[]"
+    );
+    expect(matchedRequests).toContainEqual(
+      expect.objectContaining({
+        id: request.id,
+        receivedPaymentIds: [expect.any(String)],
+      })
+    );
+
+    listeners.clear();
+    await receiver.page.reload();
+    await expect.poll(() => listeners.size).toBe(2);
+    deliver(accepted.event);
+
+    await sender.closeFullscreenDialog();
+    const plainToken = await sender.sendEcash(5);
+    deliver(
+      nip17.wrapEvent(
+        new Uint8Array(32).fill(3),
+        { publicKey: target.data.pubkey },
+        plainToken
+      )
+    );
+    await expect(
+      receiver.page.getByText("Ecash added to history.", { exact: true })
+    ).toBeVisible();
+    const incoming = receiver.page
+      .getByTestId("history-row")
+      .filter({ hasText: "Ecash" });
+    await expect(incoming).toHaveCount(2);
+    await expect(incoming.filter({ hasText: "Pending" })).toHaveCount(1);
+  } finally {
+    await receiverContext.close();
   }
 });
 

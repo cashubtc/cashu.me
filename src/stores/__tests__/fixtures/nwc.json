@@ -1,0 +1,39 @@
+{
+  "connectionUri": "nostr+walletconnect://8eaf37d90de63984ce2c5afdde87196b0a15871e1bc8e09155aaeb8342aae48b?relay=wss://relay.example&secret=e816943a46f3e2b9fe984c9b1b71c57154653f5578d2123db4a3fb1cb0e3f4ce",
+  "request": {
+    "kind": 23194,
+    "created_at": 1796564230,
+    "tags": [
+      ["p", "8eaf37d90de63984ce2c5afdde87196b0a15871e1bc8e09155aaeb8342aae48b"]
+    ],
+    "content": "yc1PHOvu/FhbfS6TBrX2jVy2ZVUbIHk/cObnWF8iGQ6klovHhIC3V+qg6PK1MEI1?iv=WhkbxIUqZNogigtKxWKfTw==",
+    "pubkey": "c9659e279d5df80721c7f14aba1fab3a21951e81d298d75345cee1d62f26ad12",
+    "id": "7bc6fc167fc90ef1cf512115a307c697dbaf483d5b96aadf781743d9d3ed6ffd",
+    "sig": "676d20aec8713c184dcc55db4aeffc7e6a9dfea0e92e48ebac318eb9dde3d5452d2441e0aee18300eb2d9ef1e7b1c4d9ed6ee65fffbef757b38cc3226def0cbd"
+  },
+  "expectedResponse": {
+    "result_type": "get_info",
+    "result": {
+      "alias": "Cashu.me",
+      "color": "#FF0000",
+      "pubkey": "8eaf37d90de63984ce2c5afdde87196b0a15871e1bc8e09155aaeb8342aae48b",
+      "network": "mainnet",
+      "block_height": 1,
+      "block_hash": "blockchain disrespectoor",
+      "methods": [
+        "pay_invoice",
+        "make_invoice",
+        "get_balance",
+        "get_info",
+        "list_transactions",
+        "lookup_invoice"
+      ]
+    }
+  },
+  "localStorage": {
+    "cashu.nostr.relays": "[\"wss://relay.example\"]",
+    "cashu.nwc.enabled": "true",
+    "cashu.nwc.connections": "[{\"walletPublicKey\":\"8eaf37d90de63984ce2c5afdde87196b0a15871e1bc8e09155aaeb8342aae48b\",\"walletPrivateKey\":\"839c27ee7537a6f17f2bd0e690629054da46144260290559ac40452df9109f58\",\"connectionSecret\":\"e816943a46f3e2b9fe984c9b1b71c57154653f5578d2123db4a3fb1cb0e3f4ce\",\"connectionPublicKey\":\"c9659e279d5df80721c7f14aba1fab3a21951e81d298d75345cee1d62f26ad12\",\"allowanceLeft\":1000}]",
+    "cashu.nwc.seenCommandsUntil": "0"
+  }
+}
