@@ -104,20 +104,25 @@ it("exchanges NIP-04 messages with the pre-migration wire format", async () => {
 
 it("receives a pre-migration gift wrap once across relays and reload", async () => {
   const store = useNostrStore();
+  const now = legacy.nip17.expectedRumor.created_at;
+  store.lastEventTimestamp = now - 3 * 86400;
   const receive = vi.spyOn(store, "parseMessageForEcash").mockResolvedValue();
   const listener = store.subscribeToNip17DirectMessages();
   const [relayList, filter, onevent] = subscribe.mock.calls[0];
   expect(relayList).toEqual([relay]);
-  expect(filter()).toEqual({
+  const catchUpFilter = {
     kinds: [1059],
     "#p": [recipient],
-    since: legacy.nip17.expectedRumor.created_at - 172800,
-  });
+    since: now - 5 * 86400,
+  };
+  expect(filter()).toEqual(catchUpFilter);
   expect(verifyEvent({ ...legacy.nip17.event })).toBe(true);
   await Promise.all([onevent(legacy.nip17.event), onevent(legacy.nip17.event)]);
   expect(receive).toHaveBeenCalledExactlyOnceWith(
     legacy.nip17.expectedRumor.content
   );
+  expect(store.lastEventTimestamp).toBe(now);
+  expect(filter()).toEqual(catchUpFilter);
   await listener.close();
   await nextTick();
 
@@ -127,7 +132,8 @@ it("receives a pre-migration gift wrap once across relays and reload", async () 
     .spyOn(restored, "parseMessageForEcash")
     .mockResolvedValue();
   restored.subscribeToNip17DirectMessages();
-  const restoredEvent = subscribe.mock.calls[1][2];
+  const [, restoredFilter, restoredEvent] = subscribe.mock.calls[1];
+  expect(restoredFilter()).toEqual({ ...catchUpFilter, since: now - 172800 });
   await restoredEvent(legacy.nip17.event);
   expect(restoredReceive).not.toHaveBeenCalled();
   expect(restored.lastEventTimestamp).toBe(

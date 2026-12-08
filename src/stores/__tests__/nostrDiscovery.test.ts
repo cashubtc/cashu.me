@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { createPinia, setActivePinia } from "pinia";
 import { finalizeEvent, type EventTemplate } from "nostr-tools";
 import { beforeEach, expect, it, vi } from "vitest";
+import { nextTick } from "vue";
 import { queryRelayEvents } from "src/js/nostr-relays";
 import { useMintRecommendationsStore } from "src/stores/mintRecommendations";
 import { useNostrUserStore } from "src/stores/nostrUser";
@@ -63,6 +64,29 @@ it("uses the newest follows and keeps the saved list when relays have no event",
   const unfollowed = sign({ kind: 3, created_at: 3, tags: [] });
   vi.mocked(queryRelayEvents).mockResolvedValueOnce([unfollowed]);
   await reopened.fetchFollows();
+  expect(reopened.follows).toEqual([]);
+});
+
+it("uses cached follows only for the account that fetched them", async () => {
+  const user = useNostrUserStore();
+  await user.clearAllDatabases();
+  const contacts = sign({ kind: 3, tags: [["p", "saved-follow"]] });
+  user.setPubkey(contacts.pubkey);
+  vi.mocked(queryRelayEvents).mockResolvedValueOnce([contacts]);
+  await user.fetchFollows();
+  expect(user.follows).toEqual(["saved-follow"]);
+
+  user.setPubkey("another-account");
+  expect(user.follows).toEqual([]);
+  vi.mocked(queryRelayEvents).mockResolvedValueOnce([]);
+  await user.fetchFollows();
+  expect(user.follows).toEqual([]);
+
+  await nextTick();
+  setActivePinia(createPinia());
+  const reopened = useNostrUserStore();
+  await reopened.ensureDbInitialized();
+  expect(reopened.pubkey).toBe("another-account");
   expect(reopened.follows).toEqual([]);
 });
 

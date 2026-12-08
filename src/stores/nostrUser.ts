@@ -88,7 +88,9 @@ export const useNostrUserStore = defineStore("nostrUser", {
         db.meta.get("wot.crawl.nextIndex"),
         db.meta.get("wot.crawl.hop1"),
       ]);
-      this.follows = follows.map((f) => f.pubkey);
+      this.follows = follows
+        .filter(({ ownerPubkey }) => ownerPubkey === this.pubkey)
+        .map(({ pubkey }) => pubkey);
       this.wotHopsByPubkey = Object.fromEntries(
         wot.map((e) => [e.pubkey, e.hop])
       );
@@ -105,6 +107,7 @@ export const useNostrUserStore = defineStore("nostrUser", {
     setPubkey: function (pubkey: string) {
       if (this.pubkey !== pubkey) {
         this.profile = this.profilesByPubkey.get(pubkey) ?? null;
+        this.follows = [];
       }
       this.pubkey = pubkey || "";
     },
@@ -165,8 +168,11 @@ export const useNostrUserStore = defineStore("nostrUser", {
         if (!follows || this.pubkey !== pubkey) return;
         await db.transaction("rw", db.follows, async () => {
           await db.follows.clear();
-          await db.follows.bulkPut(follows.map((pk) => ({ pubkey: pk })));
+          await db.follows.bulkPut(
+            follows.map((pk) => ({ pubkey: pk, ownerPubkey: pubkey }))
+          );
         });
+        if (this.pubkey !== pubkey) return;
         this.follows = follows;
         // Immediately reflect 1-hop WOT with follows
         const next: Record<string, number> = { ...this.wotHopsByPubkey };
@@ -363,7 +369,7 @@ export const useNostrUserStore = defineStore("nostrUser", {
 // Dexie DB setup for web-of-trust persistence
 class NostrUserDB extends Dexie {
   wot!: Dexie.Table<{ pubkey: string; hop: number }, string>;
-  follows!: Dexie.Table<{ pubkey: string }, string>;
+  follows!: Dexie.Table<{ pubkey: string; ownerPubkey?: string }, string>;
   meta!: Dexie.Table<{ key: string; value: any }, string>;
   constructor() {
     super("nostrUserDB");

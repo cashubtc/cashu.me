@@ -243,8 +243,10 @@ export default defineComponent({
         const [latest] = sortEvents(events);
         if (latest) {
           const identifier = latest.tags.find(([name]) => name === "d")?.[1];
-          if (identifier !== undefined)
-            prefilledAddress.value = { pubkey: latest.pubkey, identifier };
+          prefilledAddress.value = {
+            pubkey: latest.pubkey,
+            identifier: identifier ?? "",
+          };
           const m = (latest.content || "").match(
             /\s*\[(\d)\s*\/\s*5\]\s*(.*)$/s
           );

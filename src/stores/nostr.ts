@@ -359,12 +359,13 @@ export const useNostrStore = defineStore("nostr", {
       const key = this.walletSeedGenerateKeyPair();
       const pubkey = this.seedSignerPublicKey;
       this.lastEventTimestamp ||= Math.floor(Date.now() / 1000);
+      const since = this.lastEventTimestamp - GIFT_WRAP_WINDOW_SECONDS;
       return subscribeToBackdatedRelayEvents(
         this.relays,
         () => ({
           kinds: [1059],
           "#p": [pubkey],
-          since: this.lastEventTimestamp - GIFT_WRAP_WINDOW_SECONDS,
+          since,
         }),
         async (event) => {
           if (this.nip17EventIdsWeHaveSeen.some(({ id }) => id === event.id))

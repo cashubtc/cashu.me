@@ -202,18 +202,25 @@ test("discovers live reviews, reopens cached ratings, and prefills the current r
   ).toBeVisible();
 });
 
-for (const acknowledged of [true, false]) {
-  test(`keeps the ${
-    acknowledged ? "published" : "previous"
-  } review in the cache after relay acknowledgments`, async ({ page }) => {
+for (const [acknowledged, identifier] of [
+  [true, "saved-review"],
+  [false, "saved-review"],
+  [true, undefined],
+] as const) {
+  const name =
+    identifier === undefined
+      ? "updates a legacy review with an empty identifier"
+      : `keeps the ${
+          acknowledged ? "published" : "previous"
+        } review in the cache after relay acknowledgments`;
+  test(name, async ({ page }) => {
     const tags = [
       ["k", "38172"],
       ["u", mintUrl, "cashu"],
-      ["d", "saved-review"],
     ];
     const original = sign({
       kind: 38000,
-      tags,
+      tags: identifier === undefined ? tags : [...tags, ["d", identifier]],
       content: "[4/5] Saved review",
       created_at: 1,
     });
@@ -281,7 +288,7 @@ for (const acknowledged of [true, false]) {
       expect(event).toMatchObject({
         kind: 38000,
         pubkey: original.pubkey,
-        tags,
+        tags: [...tags, ["d", identifier ?? ""]],
         content: "[4/5] Updated review",
       });
       expect(verifyEvent(event)).toBe(true);
