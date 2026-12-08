@@ -291,6 +291,7 @@ import { mapActions, mapState, mapWritableState } from "pinia";
 import { useNostrStore } from "src/stores/nostr";
 import { useNostrUserStore } from "src/stores/nostrUser";
 import { useNpubCashStore } from "src/stores/npubcash";
+import { notifyApiError } from "src/js/notify";
 import SettingsPageShell from "./SettingsPageShell.vue";
 import SettingsSection from "./SettingsSection.vue";
 
@@ -350,45 +351,30 @@ export default defineComponent({
       "cancelCrawl",
       "resetWebOfTrust",
     ]),
-    handleSeedClick: async function () {
-      await this.initWalletSeedPrivateKeySigner();
-      await this.refreshNpubCashConnection();
-      const nostr = useNostrStore();
-      const nostrUser = useNostrUserStore();
-      nostrUser.setPubkey(nostr.pubkey);
-      await nostrUser.updateUserProfile(true);
+    async changeSigner(select: () => Promise<boolean>) {
+      try {
+        if (await select()) await this.refreshNpubCashConnection();
+      } catch (error) {
+        notifyApiError(error);
+      }
     },
-    handleExtensionClick: async function () {
-      await this.initNip07Signer();
-      await this.refreshNpubCashConnection();
-      const nostr = useNostrStore();
-      const nostrUser = useNostrUserStore();
-      nostrUser.setPubkey(nostr.pubkey);
-      await nostrUser.updateUserProfile(true);
+    handleSeedClick() {
+      return this.changeSigner(this.initWalletSeedPrivateKeySigner);
     },
-    handleBunkerClick: async function () {
-      await this.initNip46Signer();
-      await this.refreshNpubCashConnection();
-      const nostr = useNostrStore();
-      const nostrUser = useNostrUserStore();
-      nostrUser.setPubkey(nostr.pubkey);
-      await nostrUser.updateUserProfile(true);
+    handleExtensionClick() {
+      return this.changeSigner(this.initNip07Signer);
     },
-    handleNsecClick: async function () {
-      await this.initPrivateKeySigner();
-      await this.refreshNpubCashConnection();
-      const nostr = useNostrStore();
-      const nostrUser = useNostrUserStore();
-      nostrUser.setPubkey(nostr.pubkey);
-      await nostrUser.updateUserProfile(true);
+    handleBunkerClick() {
+      return this.changeSigner(this.initNip46Signer);
     },
-    handleResetPrivateKeySigner: async function () {
-      await this.resetPrivateKeySigner();
-      await this.refreshNpubCashConnection();
+    handleNsecClick() {
+      return this.changeSigner(this.initPrivateKeySigner);
     },
-    handleResetNip46Signer: async function () {
-      await this.resetNip46Signer();
-      await this.refreshNpubCashConnection();
+    handleResetPrivateKeySigner() {
+      return this.changeSigner(this.resetPrivateKeySigner);
+    },
+    handleResetNip46Signer() {
+      return this.changeSigner(this.resetNip46Signer);
     },
     addRelay: function () {
       if (this.newRelay) {

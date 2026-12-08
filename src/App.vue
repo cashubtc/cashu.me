@@ -11,6 +11,15 @@ import { defineComponent } from "vue";
 
 export default defineComponent({
   name: "App",
+  beforeUnmount() {
+    const pinia = this.$pinia;
+    void import("src/stores/nostr").then(({ useNostrStore }) => {
+      useNostrStore(pinia).stopPaymentRequestListener();
+    });
+    void import("src/stores/nwc").then(({ useNWCStore }) => {
+      useNWCStore(pinia).unsubscribeNWC();
+    });
+  },
   mounted() {
     const splash = document.getElementById("app-splash");
     if (!splash) return;

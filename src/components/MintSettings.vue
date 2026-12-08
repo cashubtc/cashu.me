@@ -406,7 +406,6 @@ export default defineComponent({
   },
   data: function () {
     return {
-      discoveringMints: false,
       addingMint: false,
       swapData: {
         fromUrl: {
@@ -457,16 +456,6 @@ export default defineComponent({
     },
   },
   methods: {
-    ...mapActions(useNostrStore, [
-      "init",
-      "initNdkReadOnly",
-      "getUserPubkey",
-      "fetchEventsFromUser",
-    ]),
-    ...mapActions(useMintRecommendationsStore, [
-      "discover",
-      "startSubscriptions",
-    ]),
     ...mapActions(useP2PKStore, ["generateKeypair", "showKeyDetails"]),
     ...mapActions(useMintsStore, [
       "addMint",
@@ -562,28 +551,6 @@ export default defineComponent({
       swapAmountData.amount = this.swapData.amount;
       await this.mintAmountSwap(swapAmountData);
       this.clearSwapData();
-    },
-    fetchMintsFromNdk: async function () {
-      this.discoveringMints = true;
-      try {
-        const recs = await this.discover();
-        if (!recs || recs.length === 0) {
-          this.notifyError(
-            this.$i18n.t(
-              "MintSettings.discover.actions.discover.error_no_mints"
-            )
-          );
-        } else {
-          this.notifySuccess(
-            this.$i18n.t("MintSettings.discover.actions.discover.success", {
-              length: recs.length,
-            })
-          );
-        }
-        this.startSubscriptions();
-      } finally {
-        this.discoveringMints = false;
-      }
     },
     showMintInfo: async function (mint) {
       // Navigate to mint details page with mint URL as query parameter

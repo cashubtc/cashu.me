@@ -127,11 +127,12 @@
 import { defineComponent, computed, ref, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { useNostrStore } from "src/stores/nostr";
-import NDK, { NDKEvent, NDKKind } from "@nostr-dev-kit/ndk";
 import { notifyError, notifySuccess } from "src/js/notify";
-import { nip19 } from "nostr-tools";
+import { nip19, sortEvents } from "nostr-tools";
+import { publishRelayEvent, queryRelayEvents } from "src/js/nostr-relays";
 import { useMintRecommendationsStore } from "src/stores/mintRecommendations";
 import { useMintsStore } from "src/stores/mints";
+import { useNostrUserStore } from "src/stores/nostrUser";
 
 export default defineComponent({
   name: "CreateMintReviewPage",
@@ -140,6 +141,7 @@ export default defineComponent({
     const nostr = useNostrStore();
     const rating = ref<number>(0);
     const review = ref<string>("");
+    const prefilledAddress = ref<{ pubkey: string; identifier: string }>();
     const submitting = ref(false);
     const prefilling = ref(false);
     const publisherName = ref<string>("");
@@ -171,12 +173,6 @@ export default defineComponent({
       () => rating.value >= 1 && rating.value <= 5 && !!mintUrl.value
     );
 
-    const ensureNdk = async () => {
-      if (!nostr.connected || !nostr.ndk) {
-        nostr.initNdkReadOnly();
-      }
-    };
-
     const buildContent = () => {
       let content = "";
       if (rating.value) content += `[${rating.value}/5]`;
@@ -189,33 +185,39 @@ export default defineComponent({
       if (!canPublish.value) return;
       submitting.value = true;
       try {
-        await ensureNdk();
-        if (!nostr.signer) {
+        await nostr.initSignerIfNotSet();
+        const signer = nostr.signer;
+        if (!signer) {
           notifyError(
             "Please connect a Nostr account in Settings to publish a review."
           );
           return;
         }
-        const ndk: NDK = nostr.ndk as any;
-        const event = new NDKEvent(ndk);
-        event.kind = 38000 as NDKKind;
-        event.content = buildContent();
-        event.tags = [];
-        event.tags.push(["k", "38172"]);
-        event.tags.push(["u", mintUrl.value, "cashu"]);
-        const dIdentifier =
-          (mintInfo.value as any)?.pubkey ||
-          (mintInfo.value as any)?.mintPubkey ||
-          "";
-        if (dIdentifier) event.tags.push(["d", dIdentifier]);
-        await event.sign(nostr.signer as any);
-        if ((ndk as any).pool?.size === 0) ndk.connect();
-        await event.publish();
+        const pubkey = await signer.getPublicKey();
+        const previous = prefilledAddress.value;
+        const identifier =
+          previous?.pubkey === pubkey
+            ? previous.identifier
+            : mintInfo.value?.pubkey ||
+              mintInfo.value?.mintPubkey ||
+              mintUrl.value;
+        const event = await signer.signEvent({
+          kind: 38000,
+          content: buildContent(),
+          tags: [
+            ["k", "38172"],
+            ["u", mintUrl.value, "cashu"],
+            ["d", identifier],
+          ],
+          created_at: Math.floor(Date.now() / 1000),
+        });
+        if (event.pubkey !== pubkey)
+          throw new Error("Nostr signer returned a different account");
+        await publishRelayEvent(nostr.relays, event);
         // Immediately update recommendations store so UI reflects our review
         try {
           const recs = useMintRecommendationsStore();
-          // @ts-ignore NDKEvent
-          recs.handleReviewEvent(event as any);
+          await recs.handleReviewEvent(event);
         } catch {}
         notifySuccess("Review published");
         router.back();
@@ -230,23 +232,21 @@ export default defineComponent({
     const prefillExisting = async () => {
       try {
         prefilling.value = true;
-        await ensureNdk();
-        const ndk: NDK = nostr.ndk as any;
         if (!nostr.pubkey) return;
-        const filter: any = {
-          kinds: [38000 as NDKKind],
+        const events = await queryRelayEvents(nostr.relays, {
+          kinds: [38000],
           authors: [nostr.pubkey],
           "#u": [mintUrl.value],
           "#k": ["38172"],
           limit: 1,
-        };
-        const events = await ndk.fetchEvents(filter);
-        let latest: any = null;
-        for (const ev of events) {
-          if (!latest || (ev.created_at || 0) > (latest.created_at || 0))
-            latest = ev;
-        }
+        });
+        const [latest] = sortEvents(events);
         if (latest) {
+          const identifier = latest.tags.find(([name]) => name === "d")?.[1];
+          prefilledAddress.value = {
+            pubkey: latest.pubkey,
+            identifier: identifier ?? "",
+          };
           const m = (latest.content || "").match(
             /\s*\[(\d)\s*\/\s*5\]\s*(.*)$/s
           );
@@ -266,17 +266,10 @@ export default defineComponent({
 
     const loadPublisherProfile = async () => {
       try {
-        await ensureNdk();
-        const ndk: NDK = nostr.ndk as any;
         if (!nostr.pubkey) return;
-        const user = ndk.getUser({ pubkey: nostr.pubkey });
-        await user.fetchProfile();
-        publisherName.value =
-          (user.profile as any)?.name ||
-          (user.profile as any)?.display_name ||
-          "";
-        publisherPicture.value =
-          (user.profile as any)?.image || (user.profile as any)?.picture || "";
+        const profile = await useNostrUserStore().fetchProfileFor(nostr.pubkey);
+        publisherName.value = profile?.name || profile?.display_name || "";
+        publisherPicture.value = profile?.picture || profile?.image || "";
       } catch {}
     };
 
@@ -304,8 +297,7 @@ export default defineComponent({
       if (route.query.mintUrl) {
         mintUrl.value = route.query.mintUrl as string;
         loadMintInfo();
-        await loadPublisherProfile();
-        await prefillExisting();
+        await Promise.all([loadPublisherProfile(), prefillExisting()]);
       } else {
         // No mint URL, go back
         router.push("/");
