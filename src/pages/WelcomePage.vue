@@ -5,11 +5,10 @@
     persistent
     transition-show="slide-up"
     transition-hide="fadeOut"
-    full-screen
     @drop.prevent="dragFile"
     @dragover.prevent
   >
-    <q-card class="q-pa-none" style="height: 100%">
+    <q-card class="q-pa-none" style="width: 100%; height: 100%">
       <q-carousel
         v-model="welcomeStore.currentSlide"
         animated
@@ -98,7 +97,7 @@
 </template>
 
 <script lang="ts">
-import { onMounted, ref } from "vue";
+import { ref } from "vue";
 import { useWelcomeStore } from "src/stores/welcome";
 import { useStorageStore } from "src/stores/storage";
 import WelcomeSlide1 from "./welcome/WelcomeSlide1.vue";
@@ -180,10 +179,6 @@ export default {
       const file = ev.dataTransfer.files[0];
       if (file) readFile(file);
     };
-
-    onMounted(() => {
-      welcomeStore.initializeWelcome();
-    });
 
     return {
       welcomeStore,

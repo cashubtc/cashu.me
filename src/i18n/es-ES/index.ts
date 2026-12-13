@@ -70,6 +70,8 @@ export default {
         "Pago pendiente. Actualice la factura manualmente.",
       sent: "Enviado {amount}",
       token_still_pending: "Token aún pendiente",
+      history_save_failed: "No se pudo guardar en el historial",
+      history_delete_failed: "No se pudo eliminar del historial",
       received_lightning: "Recibido {amount} a través de Lightning",
       lightning_payment_failed: "Pago Lightning fallido",
       failed_to_decode_invoice: "No se pudo decodificar la factura",
@@ -1065,6 +1067,12 @@ export default {
           ndef_unsupported_text: "NDEF no soportado",
         },
       },
+    },
+    errors: {
+      unit_not_matching_request:
+        "Esta solicitud de pago debe pagarse en {unit}.",
+      mint_lacks_request_methods:
+        "El mint seleccionado no admite los métodos de pago que requiere esta solicitud.",
     },
   },
   ReceiveDialog: {

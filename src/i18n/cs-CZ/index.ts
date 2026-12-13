@@ -74,6 +74,8 @@ export default {
       payment_pending_refresh: "Platba nevyřízena. Obnovte fakturu ručně.",
       sent: "Odesláno {amount}",
       token_still_pending: "Token stále nevyřízen",
+      history_save_failed: "Nepodařilo se uložit do historie",
+      history_delete_failed: "Nepodařilo se smazat z historie",
       received_lightning: "Přijato {amount} přes Lightning",
       lightning_payment_failed: "Lightning platba selhala",
       failed_to_decode_invoice: "Nepodařilo se dekódovat fakturu",
@@ -1111,6 +1113,10 @@ export default {
       serialization_failed: "Nepodařilo se připravit ecash token.",
       mint_not_allowed_by_request:
         "Vybraný mint není tímto platebním požadavkem přijímán.",
+      unit_not_matching_request:
+        "Tento platební požadavek je nutné uhradit v jednotce {unit}.",
+      mint_lacks_request_methods:
+        "Vybraný mint nepodporuje platební metody požadované pro tuto platbu.",
     },
   },
 

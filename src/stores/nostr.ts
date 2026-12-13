@@ -14,7 +14,7 @@ import NDK, {
   ProfilePointer,
 } from "@nostr-dev-kit/ndk";
 import { nip04, nip19, nip44 } from "nostr-tools";
-import { bytesToHex, hexToBytes } from "@noble/hashes/utils"; // already an installed dependency
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js"; // already an installed dependency
 import { useWalletStore } from "./wallet";
 import { generateSecretKey, getPublicKey } from "nostr-tools";
 import { useLocalStorage } from "@vueuse/core";
@@ -23,7 +23,7 @@ import { useReceiveTokensStore } from "./receiveTokensStore";
 import {
   getEncodedToken,
   normalizeProofAmounts,
-  PaymentRequestPayload,
+  PaymentRequest,
   Token,
 } from "@cashu/cashu-ts";
 import { useTokensStore } from "./tokens";
@@ -34,6 +34,7 @@ import {
   notifyWarning,
   notify,
 } from "../js/notify";
+import { i18n } from "src/boot/i18n";
 import { useSendTokensStore } from "./sendTokensStore";
 import { usePRStore } from "./payment-request";
 import token from "../js/token";
@@ -299,19 +300,22 @@ export const useNostrStore = defineStore("nostr", {
         );
         sub.on("event", (event: NDKEvent) => {
           console.log("event");
-          nip04
-            .decrypt(
+          let content: string;
+          try {
+            content = nip04.decrypt(
               hexToBytes(this.seedSignerPrivateKey),
               event.pubkey,
               event.content
-            )
-            .then((content) => {
-              console.log("NIP-04 DM from", event.pubkey);
-              console.log("Content:", content);
-              nip04DirectMessageEvents.add(event);
-              this.lastEventTimestamp = Math.floor(Date.now() / 1000);
-              this.parseMessageForEcash(content);
-            });
+            );
+          } catch (e) {
+            console.error("Could not decrypt NIP-04 DM:", e);
+            return;
+          }
+          console.log("NIP-04 DM from", event.pubkey);
+          console.log("Content:", content);
+          nip04DirectMessageEvents.add(event);
+          this.lastEventTimestamp = Math.floor(Date.now() / 1000);
+          this.parseMessageForEcash(content);
         });
       });
       try {
@@ -359,7 +363,10 @@ export const useNostrStore = defineStore("nostr", {
       sealEvent.kind = 13;
       sealEvent.content = nip44.v2.encrypt(
         dmEventString,
-        nip44.v2.utils.getConversationKey(this.seedSignerPrivateKey, recipient)
+        nip44.v2.utils.getConversationKey(
+          hexToBytes(this.seedSignerPrivateKey),
+          recipient
+        )
       );
       sealEvent.created_at = this.randomTimeUpTo2DaysInThePast();
       sealEvent.pubkey = this.seedSignerPublicKey;
@@ -376,10 +383,7 @@ export const useNostrStore = defineStore("nostr", {
       wrapEvent.tags = [["p", recipient]];
       wrapEvent.content = nip44.v2.encrypt(
         sealEventString,
-        nip44.v2.utils.getConversationKey(
-          bytesToHex(randomPrivateKey),
-          recipient
-        )
+        nip44.v2.utils.getConversationKey(randomPrivateKey, recipient)
       );
       wrapEvent.created_at = this.randomTimeUpTo2DaysInThePast();
       wrapEvent.pubkey = randomPublicKey;
@@ -440,7 +444,7 @@ export const useNostrStore = defineStore("nostr", {
             const wappedContent = nip44.v2.decrypt(
               wrapEvent.content,
               nip44.v2.utils.getConversationKey(
-                this.seedSignerPrivateKey,
+                hexToBytes(this.seedSignerPrivateKey),
                 wrapEvent.pubkey
               )
             );
@@ -448,7 +452,7 @@ export const useNostrStore = defineStore("nostr", {
             const dmEventString = nip44.v2.decrypt(
               sealEvent.content,
               nip44.v2.utils.getConversationKey(
-                this.seedSignerPrivateKey,
+                hexToBytes(this.seedSignerPrivateKey),
                 sealEvent.pubkey
               )
             );
@@ -472,9 +476,9 @@ export const useNostrStore = defineStore("nostr", {
       }
     },
     parseMessageForEcash: async function (message: string) {
-      // first check if the message can be converted to a json and then to a PaymentRequestPayload
+      // first check if the message is a NUT-18 payment payload
       try {
-        const payload = JSON.parse(message) as PaymentRequestPayload;
+        const payload = PaymentRequest.decodePayload(message);
         if (payload) {
           const receiveStore = useReceiveTokensStore();
           const prStore = usePRStore();
@@ -496,13 +500,25 @@ export const useNostrStore = defineStore("nostr", {
             console.log("### incoming token already in history");
             return;
           }
+          const knowThisMint = receiveStore.knowThisMintOfTokenJson(token);
+          // Only payments to a request stored here can be checked (eg not one made on another device).
+          const ours = prStore.ourPaymentRequests.some(
+            (r) => r.id === payload.id
+          );
+          const satisfied =
+            knowThisMint &&
+            (!ours || (await prStore.paymentSatisfiesRequest(payload)));
+          if (ours && knowThisMint && !satisfied) {
+            notifyWarning("Payment does not match the request");
+          }
+          const registerOnRequest = !ours || satisfied;
           const historyId = await this.addPendingTokenToHistory(
             tokenStr,
             false,
-            payload.id
+            registerOnRequest ? payload.id : undefined
           );
           try {
-            if (historyId) {
+            if (historyId && registerOnRequest) {
               prStore.registerIncomingPaymentForRequest(
                 payload.id ?? "",
                 historyId
@@ -513,8 +529,7 @@ export const useNostrStore = defineStore("nostr", {
           }
           receiveStore.receiveData.tokensBase64 = tokenStr;
           sendTokensStore.showSendTokens = false;
-          const knowThisMint = receiveStore.knowThisMintOfTokenJson(token);
-          if (prStore.receivePaymentRequestsAutomatically && knowThisMint) {
+          if (prStore.receivePaymentRequestsAutomatically && satisfied) {
             const success = await receiveStore.receiveIfDecodes();
             if (success) {
               prStore.showPRDialog = false;
@@ -538,17 +553,29 @@ export const useNostrStore = defineStore("nostr", {
       const tokens = words.filter((word) => {
         return word.startsWith("cashuA") || word.startsWith("cashuB");
       });
+      const tokensStore = useTokensStore();
+      let unsavedToken: string | undefined;
       for (const tokenStr of tokens) {
         receiveStore.receiveData.tokensBase64 = tokenStr;
         receiveStore.showReceiveTokens = true;
         await this.addPendingTokenToHistory(tokenStr);
+        // A token whose save failed is not in history (it was rolled back).
+        if (!unsavedToken && !tokensStore.tokenAlreadyInHistory(tokenStr)) {
+          unsavedToken = tokenStr;
+        }
+      }
+      // A later token in the message may have replaced the view of one that
+      // could not be saved; show that one again so it stays reachable.
+      if (unsavedToken) {
+        receiveStore.receiveData.tokensBase64 = unsavedToken;
+        receiveStore.showReceiveTokens = true;
       }
     },
-    addPendingTokenToHistory: function (
+    addPendingTokenToHistory: async function (
       tokenStr: string,
       verbose = true,
       paymentRequestId?: string
-    ): string | undefined {
+    ): Promise<string | undefined> {
       const receiveStore = useReceiveTokensStore();
       const tokensStore = useTokensStore();
       if (tokensStore.tokenAlreadyInHistory(tokenStr)) {
@@ -560,14 +587,29 @@ export const useNostrStore = defineStore("nostr", {
       if (decodedToken == undefined) {
         throw Error("could not decode token");
       }
-      const id = tokensStore.addPendingToken({
-        amount: decodedToken.amount,
-        token: tokenStr,
-        mint: token.getMint(decodedToken),
-        unit: token.getUnit(decodedToken),
-        paymentRequestId,
-      });
-      receiveStore.showReceiveTokens = false;
+      let id: string;
+      try {
+        id = await tokensStore.addPendingToken({
+          amount: decodedToken.amount,
+          token: tokenStr,
+          mint: token.getMint(decodedToken),
+          unit: token.getUnit(decodedToken),
+          paymentRequestId,
+        });
+      } catch (error: any) {
+        // Keep the incoming token reachable (receive dialog / auto-receive)
+        // even though it could not be saved to history.
+        notifyApiError(
+          error,
+          i18n.global.t("wallet.notifications.history_save_failed")
+        );
+        return undefined;
+      }
+      // Overlapping messages share the receive dialog: close it only if it
+      // still shows this token, not one a later message opened meanwhile.
+      if (receiveStore.receiveData.tokensBase64 === tokenStr) {
+        receiveStore.showReceiveTokens = false;
+      }
       // show success notification
       if (verbose) {
         notifySuccess("Ecash added to history.");

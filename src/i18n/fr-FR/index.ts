@@ -70,6 +70,8 @@ export default {
         "Paiement en attente. Rafraîchissez la facture manuellement.",
       sent: "Envoyé {amount}",
       token_still_pending: "Token toujours en attente",
+      history_save_failed: "Impossible d'enregistrer dans l'historique",
+      history_delete_failed: "Impossible de supprimer de l'historique",
       received_lightning: "Reçu {amount} via Lightning",
       lightning_payment_failed: "Paiement Lightning échoué",
       failed_to_decode_invoice: "Impossible de décoder la facture",
@@ -1071,6 +1073,12 @@ export default {
           ndef_unsupported_text: "NDEF non pris en charge",
         },
       },
+    },
+    errors: {
+      unit_not_matching_request:
+        "Cette demande de paiement doit être réglée en {unit}.",
+      mint_lacks_request_methods:
+        "La mint sélectionnée ne prend pas en charge les modes de paiement requis par cette demande.",
     },
   },
   ReceiveDialog: {

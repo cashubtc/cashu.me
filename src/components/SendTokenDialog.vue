@@ -54,7 +54,9 @@
               dense
               size="lg"
               color="primary"
+              class="tap-target"
               @click="toggleUnit()"
+              :disable="sendData.paymentRequest?.unit === activeUnit"
               :label="activeUnitLabel"
             />
           </div>
@@ -85,6 +87,16 @@
             >
               {{ paymentRequestMintWarning }}
             </q-banner>
+            <div
+              v-if="paymentRequestMethodFee > 0"
+              class="text-caption text-grey-6 text-center q-mt-xs"
+            >
+              {{
+                $t("SendTokenDialog.payment_request.method_fee", {
+                  fee: formatCurrency(paymentRequestMethodFee, activeUnit),
+                })
+              }}
+            </div>
           </div>
         </div>
 
@@ -149,7 +161,7 @@
             v-if="!showLockInput"
             v-model="sendData.amount"
             :muted="insufficientFunds"
-            :enabled="!sendData.tokens"
+            :enabled="!sendData.tokens && !paymentRequestAmountFixed"
             :show-fiat-conversion="!insufficientFunds"
             @enter="sendTokens"
             @fiat-mode-changed="fiatKeyboardMode = $event"
@@ -199,7 +211,7 @@
 
         <!-- Numeric keypad -->
         <div class="bottom-panel">
-          <div class="keypad-wrapper">
+          <div v-if="!paymentRequestAmountFixed" class="keypad-wrapper">
             <NumericKeyboard
               :force-visible="true"
               :hide-close="true"
@@ -276,14 +288,17 @@
 </template>
 <script lang="ts">
 import { defineComponent } from "vue";
+import { MintInfo } from "@cashu/cashu-ts";
 import { useSendTokensStore } from "src/stores/sendTokensStore";
-import { PaymentRequest } from "@cashu/cashu-ts";
+import { toPaymentRequest } from "src/stores/payment-request";
+import { sumProofAmounts } from "src/js/proofs";
 import { useWalletStore } from "src/stores/wallet";
 import { type MutexPriority, useUiStore } from "src/stores/ui";
 import { useProofsStore } from "src/stores/proofs";
 import { useMintsStore } from "src/stores/mints";
 import { useTokensStore } from "src/stores/tokens";
 import { getShortUrl } from "src/js/wallet-helpers";
+import { notifyApiError } from "src/js/notify";
 import { useSettingsStore } from "src/stores/settings";
 import { useTransactionWorkerStore } from "src/stores/transactionWorker";
 import { usePriceStore } from "src/stores/price";
@@ -364,7 +379,8 @@ export default defineComponent({
       if (this.sendData.amount == null) return false;
       return (
         this.activeBalance <
-        this.sendData.amount * this.activeUnitCurrencyMultiplyer
+        this.sendData.amount * this.activeUnitCurrencyMultiplyer +
+          this.paymentRequestMethodFee
       );
     },
     // canSpendOffline: function (): boolean {
@@ -409,37 +425,65 @@ export default defineComponent({
           this.isValidPubkey(this.sendData.p2pkPubkey)
       );
     },
-    // NUT-18's `m` field is mandatory today (cashu-ts `PaymentRequest.mints`
-    // is a plain `string[]`). This constraint helper wraps that so when the
-    // spec change at https://github.com/cashubtc/nuts/pull/381 lands we can
-    // also return `{ kind: "preferred", allowed }` without touching callers:
-    // the button disable + warning logic just keys off `kind`.
-    paymentRequestMintConstraint(): {
-      kind: "mandatory";
-      allowed: string[];
-    } | null {
-      const allowed =
-        this.sendData.paymentRequest?.mints?.filter((m): m is string => !!m) ??
-        [];
-      if (allowed.length === 0) return null;
-      return { kind: "mandatory", allowed };
+    // Melt methods the selected mint offers in the active unit (NUT-05).
+    activeMintMeltMethods(): string[] {
+      const info = this.mints.find((m) => m.url === this.activeMintUrl)?.info;
+      if (!info) return [];
+      try {
+        const { disabled, params } = new MintInfo(info).isSupported(5);
+        return disabled
+          ? []
+          : params
+              .filter((m) => m.unit === this.activeUnit)
+              .map((m) => m.method);
+      } catch {
+        return [];
+      }
     },
+    // The fee a request adds when paid from a mint off its list (NUT-18 `mf`).
+    paymentRequestMethodFee(): number {
+      if (!this.sendData.paymentRequest?.supportedMethods?.length) return 0;
+      try {
+        return toPaymentRequest(this.sendData.paymentRequest)
+          .feesFor(this.activeMintUrl, this.activeMintMeltMethods)
+          .toNumber();
+      } catch {
+        return 0;
+      }
+    },
+    paymentRequestAmountFixed(): boolean {
+      return this.sendData.paymentRequest?.amount != null;
+    },
+    // Only a strict mint list blocks the send; a preferred one (NUT-18 `mp`) does not.
     selectedMintViolatesRequest(): boolean {
-      const c = this.paymentRequestMintConstraint;
-      if (!c) return false;
-      if (!this.activeMintUrl) return true;
-      return !c.allowed.includes(this.activeMintUrl);
+      if (!this.sendData.paymentRequest) return false;
+      const request = toPaymentRequest(this.sendData.paymentRequest);
+      return (
+        !!request.isMintListStrict && !request.includesMint(this.activeMintUrl)
+      );
     },
+    // Why the selected mint or unit cannot pay the request; cashu-ts rejects the same cases.
     paymentRequestMintWarning(): string {
-      // Only block (and warn) for mandatory constraints. Preferred-mint
-      // copy can be added later as a separate i18n key without reshaping
-      // this method.
-      const c = this.paymentRequestMintConstraint;
-      if (!c || c.kind !== "mandatory") return "";
-      if (!this.selectedMintViolatesRequest) return "";
-      return this.$t(
-        "SendTokenDialog.errors.mint_not_allowed_by_request"
-      ) as string;
+      const request = this.sendData.paymentRequest;
+      if (!request) return "";
+      let error = "";
+      if (this.selectedMintViolatesRequest) {
+        error = "mint_not_allowed_by_request";
+      } else if (request.unit && request.unit !== this.activeUnit) {
+        error = "unit_not_matching_request";
+      } else if (
+        request.supportedMethods?.length &&
+        !request.supportedMethods.some((m) =>
+          this.activeMintMeltMethods.includes(m.method)
+        )
+      ) {
+        error = "mint_lacks_request_methods";
+      }
+      return error
+        ? (this.$t(`SendTokenDialog.errors.${error}`, {
+            unit: request.unit?.toUpperCase(),
+          }) as string)
+        : "";
     },
     paymentRequestButtonDisabled(): boolean {
       if (!this.sendData.paymentRequest) {
@@ -455,11 +499,7 @@ export default defineComponent({
       if (this.globalMutexLock) {
         return true;
       }
-      const c = this.paymentRequestMintConstraint;
-      if (c && c.kind === "mandatory" && this.selectedMintViolatesRequest) {
-        return true;
-      }
-      return false;
+      return !!this.paymentRequestMintWarning;
     },
   },
   watch: {
@@ -526,6 +566,7 @@ export default defineComponent({
     ...mapActions(useWalletStore, [
       "send",
       "sendToLock",
+      "sendToRequest",
       "coinSelect",
       "spendableProofs",
       "getFeesForProofs",
@@ -541,12 +582,17 @@ export default defineComponent({
     ]),
     ...mapActions(useP2PKStore, ["isValidPubkey", "maybeConvertNpub"]),
     ...mapActions(useCameraStore, ["closeCamera", "showCamera"]),
+    ...mapActions(useUiStore, ["formatCurrency"]),
     ...mapActions(useMintsStore, ["toggleUnit"]),
     handlePaymentRequestSuccess: function () {
       this.showSendTokens = false;
     },
-    preparePaymentRequestTokens: async function () {
-      if (!this.sendData.paymentRequest) {
+    // Prepares the token for `paymentRequest`: the request the caller will
+    // deliver to, even if the dialog's request changes meanwhile.
+    preparePaymentRequestTokens: async function (
+      paymentRequest = this.sendData.paymentRequest
+    ) {
+      if (!paymentRequest) {
         return undefined;
       }
       if (this.sendData.tokensBase64) {
@@ -572,28 +618,16 @@ export default defineComponent({
         this.activeUnit,
         true
       );
-      // NUT-18 payment requests may require the proofs to be locked with a
-      // NUT-10 spending condition. PaymentRequest.toP2PKOptions() builds the
-      // P2PK/HTLC lock cashu-ts can honour, or returns undefined for any other
-      // kind, in which case we fall back to a normal unlocked send.
-      // History contains plain request data, so build the SDK lock converter here.
-      const lockRequest = new PaymentRequest();
-      lockRequest.nut10 = this.sendData.paymentRequest.nut10;
-      const lockOptions = lockRequest.toP2PKOptions();
-      const { sendProofs } = lockOptions
-        ? await this.sendToLock(
-            this.activeProofs,
-            mintWallet,
-            sendAmount,
-            lockOptions
-          )
-        : await this.send(
-            this.activeProofs,
-            mintWallet,
-            sendAmount,
-            true,
-            this.includeFeesInSendAmount
-          );
+      const request = toPaymentRequest(paymentRequest);
+      const { sendProofs } = await this.sendToRequest(
+        this.activeProofs,
+        mintWallet,
+        request,
+        request.amount == null ? sendAmount : undefined
+      );
+      // History keeps the requested amount, as for ecash sends; the request's fees go in `fee`.
+      const requestedAmount = request.amount?.toNumber() ?? sendAmount;
+      const fee = sumProofAmounts(sendProofs) - requestedAmount;
       const serialized = this.serializeProofs(sendProofs);
       if (!serialized) {
         throw new Error(
@@ -602,17 +636,26 @@ export default defineComponent({
       }
       this.sendData.tokens = "";
       this.sendData.tokensBase64 = serialized;
-      this.sendData.historyAmount = -sendAmount;
+      this.sendData.historyAmount = -requestedAmount;
       const historyToken = {
-        amount: -sendAmount,
+        amount: -requestedAmount,
+        fee,
         token: serialized,
         unit: this.activeUnit,
         mint: this.activeMintUrl,
-        paymentRequest: this.sendData.paymentRequest,
+        paymentRequest,
         status: "pending",
       };
-      const _id = this.addPendingToken(historyToken);
-      (historyToken as any).id = _id;
+      // The proofs have already left the wallet: a failed history write must
+      // not stop the payment from being delivered.
+      try {
+        (historyToken as any).id = await this.addPendingToken(historyToken);
+      } catch (error: any) {
+        notifyApiError(
+          error,
+          this.$t("wallet.notifications.history_save_failed") as string
+        );
+      }
       if (!this.g.offline) {
         this.onTokenPaid(historyToken);
       }
@@ -640,19 +683,39 @@ export default defineComponent({
           this.sendData.p2pkPubkey,
           mutexPriority
         );
-        // update UI
-        this.sendData.tokens = sendProofs;
-
-        this.sendData.tokensBase64 = this.serializeProofs(sendProofs);
+        const tokensBase64 = this.serializeProofs(sendProofs);
         const historyToken = {
           amount: -this.sendData.amount,
-          token: this.sendData.tokensBase64,
+          token: tokensBase64,
           unit: this.activeUnit,
           mint: this.activeMintUrl,
         };
-        const _id = this.addPendingToken(historyToken as any);
-        (historyToken as any).id = _id;
-        this.sendData.historyToken = historyToken as any;
+        // The proofs have already left the wallet: the token must still be
+        // shown if the history write fails.
+        let savedToHistory = true;
+        try {
+          (historyToken as any).id = await this.addPendingToken(
+            historyToken as any
+          );
+        } catch (error: any) {
+          savedToHistory = false;
+          notifyApiError(
+            error,
+            this.$t("wallet.notifications.history_save_failed") as string
+          );
+        }
+        // Show the token unless the user moved on during the write (closed
+        // the dialog or opened another token); it is in history then. A token
+        // that could not be saved is always shown: history has no copy.
+        const userMovedOn =
+          !this.showSendTokens || !!this.sendData.tokensBase64;
+        if (!savedToHistory || !userMovedOn) {
+          // historyToken first: tokens shows the view that reads it
+          this.sendData.tokensBase64 = tokensBase64;
+          this.sendData.historyToken = historyToken as any;
+          this.sendData.tokens = sendProofs;
+          this.showSendTokens = true;
+        }
 
         if (!this.g.offline) {
           this.onTokenPaid(historyToken);
@@ -701,23 +764,45 @@ export default defineComponent({
           "foreground"
         );
 
-        // update UI
-        this.sendData.tokens = sendProofs;
-        this.sendData.tokensBase64 = this.serializeProofs(sendProofs);
-        this.sendData.historyAmount =
+        const tokensBase64 = this.serializeProofs(sendProofs);
+        const historyAmount =
           -this.sendData.amount * this.activeUnitCurrencyMultiplyer;
 
         const historyToken = {
           amount: -sendAmount,
-          token: this.sendData.tokensBase64,
+          token: tokensBase64,
           unit: this.activeUnit,
           mint: this.activeMintUrl,
           paymentRequest: this.sendData.paymentRequest,
           status: "pending",
         };
-        const _id = this.addPendingToken(historyToken as any);
-        (historyToken as any).id = _id;
-        this.sendData.historyToken = historyToken as any;
+        // The proofs have already left the wallet: the token must still be
+        // shown if the history write fails.
+        let savedToHistory = true;
+        try {
+          (historyToken as any).id = await this.addPendingToken(
+            historyToken as any
+          );
+        } catch (error: any) {
+          savedToHistory = false;
+          notifyApiError(
+            error,
+            this.$t("wallet.notifications.history_save_failed") as string
+          );
+        }
+        // Show the token unless the user moved on during the write (closed
+        // the dialog or opened another token); it is in history then. A token
+        // that could not be saved is always shown: history has no copy.
+        const userMovedOn =
+          !this.showSendTokens || !!this.sendData.tokensBase64;
+        if (!savedToHistory || !userMovedOn) {
+          // historyToken first: tokens shows the view that reads it
+          this.sendData.tokensBase64 = tokensBase64;
+          this.sendData.historyAmount = historyAmount;
+          this.sendData.historyToken = historyToken as any;
+          this.sendData.tokens = sendProofs;
+          this.showSendTokens = true;
+        }
 
         if (!this.g.offline) {
           this.onTokenPaid(historyToken);

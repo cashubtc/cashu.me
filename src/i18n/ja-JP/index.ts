@@ -68,6 +68,8 @@ export default {
         "支払いは保留中です。請求書を手動で更新してください。",
       sent: "{amount}を送信しました",
       token_still_pending: "トークンはまだ処理中です",
+      history_save_failed: "履歴に保存できませんでした",
+      history_delete_failed: "履歴から削除できませんでした",
       received_lightning: "Lightningで{amount}を受け取りました",
       lightning_payment_failed: "Lightning支払いに失敗しました",
       failed_to_decode_invoice: "請求書をデコードできませんでした",
@@ -1057,6 +1059,12 @@ export default {
           ndef_unsupported_text: "NDEF非対応",
         },
       },
+    },
+    errors: {
+      unit_not_matching_request:
+        "この支払いリクエストは {unit} で支払う必要があります。",
+      mint_lacks_request_methods:
+        "選択したミントは、このリクエストに必要な支払い方法に対応していません。",
     },
   },
   ReceiveDialog: {
