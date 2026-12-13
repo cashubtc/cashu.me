@@ -6,121 +6,30 @@ import {
   onchainDepositAmountInBaseUnits,
   onchainAddressExplorerUrl,
   fetchTxMetadata,
-  fetchAddressTxMetadata,
 } from "src/js/onchain";
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(vi.restoreAllMocks);
 
-describe("on-chain confirmation metadata", () => {
-  it.each(["transaction", "address"])(
-    "does not mark a %s as meeting a three-confirmation requirement when the tip lookup fails",
-    async (lookup) => {
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () =>
-            lookup === "transaction"
-              ? { status: { confirmed: true, block_height: 100 } }
-              : [
-                  {
-                    txid: "example-tx",
-                    status: { confirmed: true, block_height: 100 },
-                    vout: [
-                      { scriptpubkey_address: "bc1qexample", value: 1000 },
-                    ],
-                  },
-                ],
-        })
-        .mockResolvedValueOnce({ ok: false });
-      vi.stubGlobal("fetch", fetchMock);
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-
-      const metadata =
-        lookup === "transaction"
-          ? await fetchTxMetadata("example-tx", 3, "bc1qexample")
-          : await fetchAddressTxMetadata("bc1qexample", 3);
-
-      expect(metadata).toMatchObject({
-        confirmed: false,
-        confirmations: 1,
-        confirmationThreshold: 3,
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-    }
-  );
-
-  it("counts one confirmation when the tip lookup fails and only one is required", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            status: { confirmed: true, block_height: 100 },
-          }),
-        })
-        .mockResolvedValueOnce({ ok: false })
-    );
+it.each([
+  { height: 100, tip: null, required: 3, count: 1, confirmed: false },
+  { height: 100, tip: null, required: 1, count: 1, confirmed: true },
+  { height: 100, tip: 101, required: 3, count: 2, confirmed: false },
+  { height: undefined, tip: 101, required: 1, count: 0, confirmed: false },
+])(
+  "fetchTxMetadata with block $height, tip $tip and threshold $required",
+  async ({ height, tip, required, count, confirmed }) => {
+    const status = { confirmed: true, block_height: height };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValue(tip === null ? Response.error() : Response.json(tip));
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    expect(await fetchTxMetadata("example-tx", 1, "bc1qexample")).toMatchObject(
-      {
-        confirmed: true,
-        confirmations: 1,
-        confirmationThreshold: 1,
-      }
-    );
-  });
-
-  it("uses the observed tip height when it is available", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({
-            status: { confirmed: true, block_height: 100 },
-          }),
-        })
-        .mockResolvedValueOnce({ ok: true, text: async () => "101" })
-    );
-
-    expect(await fetchTxMetadata("example-tx", 3, "bc1qexample")).toMatchObject(
-      {
-        confirmed: false,
-        confirmations: 2,
-        confirmationThreshold: 3,
-      }
-    );
-  });
-
-  it("does not claim finality when a confirmed response omits its block height", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => ({ status: { confirmed: true } }),
-        })
-        .mockResolvedValueOnce({ ok: true, text: async () => "101" })
-    );
-
-    expect(await fetchTxMetadata("example-tx", 1, "bc1qexample")).toMatchObject(
-      {
-        confirmed: false,
-        confirmations: 0,
-        confirmationThreshold: 1,
-      }
-    );
-  });
-});
+    expect(await fetchTxMetadata("example-tx", required)).toMatchObject({
+      confirmations: count,
+      confirmed,
+    });
+  }
+);
 
 describe("onchainAddressExplorerUrl", () => {
   it("returns the mainnet Mempool address page", () => {

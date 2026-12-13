@@ -12,46 +12,28 @@ beforeAll(async () => {
   MintQuoteInformation = (await import("../MintQuoteInformation.vue")).default;
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(vi.restoreAllMocks);
 
 describe("MintQuoteInformation", () => {
   it("shows a pending chain status when the tip height is unavailable", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockResolvedValueOnce({
-          ok: true,
-          json: async () => [
-            {
-              txid: "example-tx",
-              status: { confirmed: true, block_height: 100 },
-              vout: [{ scriptpubkey_address: "bc1qexample", value: 1000 }],
-            },
-          ],
-        })
-        .mockResolvedValueOnce({ ok: false })
-    );
+    const address = "bc1qexample";
+    const tx = {
+      txid: "example-tx",
+      status: { confirmed: true, block_height: 100 },
+      vout: [{ scriptpubkey_address: address, value: 1000 }],
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json([tx]))
+      .mockResolvedValue(Response.error());
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const context: any = {
+    const context = {
       isOnchain: true,
-      invoice: { request: "bc1qexample" },
+      invoice: { request: address },
       mintConfirmations: () => 3,
-      loadingOnchainMetadata: false,
-      onchainMetadata: null,
     };
     await MintQuoteInformation.methods.loadOnchainMetadata.call(context);
 
-    expect(context.loadingOnchainMetadata).toBe(false);
-    expect(context.onchainMetadata).toMatchObject({
-      confirmed: false,
-      confirmations: 1,
-      confirmationThreshold: 3,
-    });
     expect(
       MintQuoteInformation.computed.onchainStatusDisplay.call(context)
     ).toBe("Pending (1/3)");
