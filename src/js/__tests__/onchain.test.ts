@@ -11,23 +11,20 @@ import {
 afterEach(vi.restoreAllMocks);
 
 it.each([
-  { height: 100, tip: null, required: 3, count: 1, confirmed: false },
-  { height: 100, tip: null, required: 1, count: 1, confirmed: true },
-  { height: 100, tip: 101, required: 3, count: 2, confirmed: false },
-  { height: undefined, tip: 101, required: 1, count: 0, confirmed: false },
+  { block: 100, tip: null, target: 3, confirmations: 1, confirmed: false },
+  { block: 100, tip: null, target: 1, confirmations: 1, confirmed: true },
+  { block: 100, tip: 101, target: 3, confirmations: 2, confirmed: false },
+  { block: undefined, tip: 101, target: 1, confirmations: 0, confirmed: false },
 ])(
-  "fetchTxMetadata with block $height, tip $tip and threshold $required",
-  async ({ height, tip, required, count, confirmed }) => {
-    const status = { confirmed: true, block_height: height };
+  "fetchTxMetadata with block $block, tip $tip and threshold $target",
+  async ({ block, tip, target, ...expected }) => {
+    const status = { confirmed: true, block_height: block };
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(Response.json({ status }))
       .mockResolvedValue(tip === null ? Response.error() : Response.json(tip));
     vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    expect(await fetchTxMetadata("example-tx", required)).toMatchObject({
-      confirmations: count,
-      confirmed,
-    });
+    expect(await fetchTxMetadata("example-tx", target)).toMatchObject(expected);
   }
 );
 
