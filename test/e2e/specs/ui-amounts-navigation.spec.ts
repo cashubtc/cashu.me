@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test";
 import {
   MINT_A_URL,
@@ -122,18 +123,7 @@ test("switching the mint in a payment dialog replaces the old quote", async ({
   await expect(wallet.mintCard(MINT_B_URL)).toContainText("34");
 });
 
-test("clipboard denial leaves manual payment entry usable", async ({
-  page,
-  request,
-}) => {
-  const wallet = new WalletUi(page);
-  await wallet.onboard(MINT_A_URL);
-  await wallet.mintBolt11(40);
-  const clipboardErrors: string[] = [];
-  page.on("pageerror", (error) => {
-    if (error.message.includes("Clipboard permission denied"))
-      clipboardErrors.push(error.message);
-  });
+async function denyClipboard(page: Page) {
   await page.evaluate(() => {
     // Capacitor prefers read(), then falls back to readText(). Deny both paths.
     for (const method of ["read", "readText"]) {
@@ -148,6 +138,21 @@ test("clipboard denial leaves manual payment entry usable", async ({
       });
     }
   });
+}
+
+test("clipboard denial leaves manual payment entry usable", async ({
+  page,
+  request,
+}) => {
+  const wallet = new WalletUi(page);
+  await wallet.onboard(MINT_A_URL);
+  await wallet.mintBolt11(40);
+  const clipboardErrors: string[] = [];
+  page.on("pageerror", (error) => {
+    if (error.message.includes("Clipboard permission denied"))
+      clipboardErrors.push(error.message);
+  });
+  await denyClipboard(page);
   await wallet.openSend("lightning");
   await page
     .locator(".q-dialog:visible")
@@ -165,4 +170,36 @@ test("clipboard denial leaves manual payment entry usable", async ({
   await expect.poll(() => wallet.balanceSats()).toBe(40);
 
   expect(clipboardErrors).toEqual([]);
+});
+
+test("clipboard denial keeps seed words already entered", async ({ page }) => {
+  const words = "synthetic words typed by the user";
+  const denied = page
+    .getByRole("alert")
+    .filter({ hasText: "Failed to read clipboard contents." });
+  const wallet = new WalletUi(page);
+
+  await wallet.goto();
+  await page.getByTestId("onboarding-start").click();
+  await page.getByTestId("onboarding-next").click();
+  await page.getByTestId("onboarding-recover-wallet").click();
+  const inputs = page.locator(".word-input input");
+  await inputs.nth(0).fill("synthetic");
+  await inputs.nth(1).fill("words");
+  await denyClipboard(page);
+  await page.locator(".paste-btn").click();
+  await expect(denied).toBeVisible();
+  await expect(inputs.nth(0)).toHaveValue("synthetic");
+  await expect(inputs.nth(1)).toHaveValue("words");
+
+  await page.goto("/restore");
+  const seed = page.locator(".restore-view textarea").first();
+  await seed.fill(words);
+  await denyClipboard(page);
+  await page
+    .locator(".restore-view button")
+    .filter({ hasText: "content_paste" })
+    .click();
+  await expect(denied).toBeVisible();
+  await expect(seed).toHaveValue(words);
 });

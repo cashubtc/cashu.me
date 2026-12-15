@@ -179,11 +179,12 @@ top of a setup function` before any service request.
 - Evidence: Capacitor first calls `navigator.clipboard.read()` and falls back to
   `readText()`. The fixture denies both, and the test completes manual entry
   before asserting that the paste handler produced no unhandled error.
-- Regression: `clipboard denial leaves manual payment entry usable`.
+- Regressions: `clipboard denial leaves manual payment entry usable` and
+  `clipboard denial keeps seed words already entered`.
 - Fixed: the shared clipboard helper catches browser and Capacitor read failures,
   shows localized feedback and returns empty input. Browser coverage checks
-  feedback and payable manual entry; focused tests cover both clipboard APIs
-  and preservation of existing input.
+  feedback, payable manual entry and preservation of seed words already entered;
+  focused tests cover both clipboard APIs.
 
 ## Validation
 
