@@ -463,16 +463,10 @@ export default defineComponent({
       }
     },
     async pasteMnemonic() {
-      try {
-        const text = await this.pasteFromClipboard();
-        this.mnemonicToRestore = (text || "")
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean)
-          .join(" ");
-      } catch (error) {
-        notifyError(this.$i18n.t("RestoreView.actions.paste.error"));
-      }
+      const text = (await this.pasteFromClipboard())?.trim();
+      // Nothing to paste, e.g. after a denied read: keep the words already entered.
+      if (!text) return;
+      this.mnemonicToRestore = text.split(/\s+/).join(" ");
     },
     async restoreAllMints() {
       let i = 0;

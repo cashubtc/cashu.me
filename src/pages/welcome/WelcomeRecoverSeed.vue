@@ -166,10 +166,9 @@ export default {
 
     // Paste all from clipboard
     const paste = async () => {
-      try {
-        const text = await ui.pasteFromClipboard();
-        updateWord(text, 0);
-      } catch {}
+      const text = (await ui.pasteFromClipboard())?.trim();
+      // Nothing to paste, e.g. after a denied read: keep the words already entered.
+      if (text) updateWord(text, 0);
     };
 
     return {
