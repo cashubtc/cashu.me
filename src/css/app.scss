@@ -10,6 +10,11 @@ body {
     sans-serif;
 }
 
+// Letter spacing breaks the line that joins Devanagari letters
+html[data-devanagari] * {
+  letter-spacing: normal !important;
+}
+
 // Dialog header typography
 // This class provides proper letter-spacing for dialog titles
 // The default Quasar 'overline' class has excessive letter-spacing for headers
