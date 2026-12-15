@@ -714,7 +714,10 @@ export default {
     // reconnect all websockets
     this.checkPendingTransactions();
 
-    const lightningRequest = params.get("lightning");
+    // The PWA protocol handler passes the whole link, including its scheme.
+    const lightningRequest = params
+      .get("lightning")
+      ?.replace(/^web\+lightning:(\/\/)?/i, "");
     if (lightningRequest && useWalletStore().mnemonic) {
       this.showParseDialog();
       try {
