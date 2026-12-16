@@ -36,6 +36,9 @@ export class WalletUi extends WalletPage {
     if (confirm) {
       await this.page.getByTestId("confirm-add-mint").click();
       await expect(this.page.getByTestId("confirm-add-mint")).toBeHidden();
+      await expect(
+        this.page.getByText("Mint added", { exact: true })
+      ).toBeVisible();
       await expect(this.mintCard(url)).toBeVisible();
     } else {
       await this.page.locator(".bottom-sheet-close:visible").click();
@@ -66,6 +69,11 @@ export class WalletUi extends WalletPage {
       })
       .click();
     await expect(dialog).toBeHidden();
+    if (confirm) {
+      await expect(
+        this.page.getByText("Mint removed", { exact: true })
+      ).toBeVisible();
+    }
   }
 
   async editMint(

@@ -1,0 +1,52 @@
+{
+  "nip04": {
+    "event": {
+      "created_at": 1796564230,
+      "content": "JI0dmBoATBEmgikeCPSyJK2TAogtngMpwuxnwoyIBCf7RW2gFTU2pYXWX9eNI9hr?iv=sGzAXb31Bduy0ThhotRUpA==",
+      "tags": [
+        [
+          "p",
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        ]
+      ],
+      "kind": 4,
+      "pubkey": "10fa66f266371772518b7123c30117f38d5cad5bc8c23d5835be2f30e9d64a28",
+      "id": "cc4c14423122bcba481bcdefd59d2a624d99722d3bd3db249752531c8f200375",
+      "sig": "6d12125e1b3829a91f39ef5832d9ca02d0e93e5d3f17d04115b413b4af413fec490d8eeac7b9a27861dc3eaab19f39b4c4129cacdf76dae65e73c84e924c6c67"
+    },
+    "relays": ["wss://relay.example"],
+    "recipientKeyHex": "0000000000000000000000000000000000000000000000000000000000000002",
+    "expectedMessage": "Synthetic pre-migration NIP-04 message"
+  },
+  "nip17": {
+    "event": {
+      "created_at": 1796499719,
+      "content": "AnIs1HnoJ4P/Gljt5u20jexGc9mxMZwUN4EOqnhdR1rsGBB2bR5VAVa1qc91u3ARArBfGICQBOdx+jJJTgqruvJAQuEhi9VC5bSncjA+wvtqa8XMjHSDrxENR+h+m/VdXUTGGIyGhvvuNp47VVtPiw1DjPaJjlOingNOMR46xgvVkpIyxd2BqGDOlWCFTBq13QW1igzoRCjVhaCaVzjjs2iEb4dGoJr4W/eyexvoCfSY+78qS1mq37xykOE0m2rEtRVYaHWoiWnPEf+8cvnIupt1En5Bx/90N88jAL1acK0nEAEdygyI9ComzZ3D03jzZhQfwHzIHiWpDwsyIrCb46H/pLFf1r3d7LCr3BsRMvXG+YjtUzdPItLLgeZLNEptOWMtLjauRalbWdBDFB6zmFe6as0VZepPDiW1SQ+BLFJyfYrY6aBYyZSqNiO7atJBsTpakUNvdWcK/xUhT7XJy1tJssI0j2k5cr59dmXZ+poaMhR347MUprLEvG+90+3ZYgV2kckspaaQ2mVOnoVqqyiKzs1O97gFQecprUy5smTNEYBuD0U4Tew95kXyXPmv0KZDkl01LvZRcaCnmE1hIKFXhvGHgctcJpgUGwjVC3qyUmia5PiqwMoeqa85EfOnoo3FgQ8p5dXBCnLM1mrkSnyraamehsGhGaxJ+srg9ezn6hkGF5F2vSCeKAywAXfMbY/ecya56r04eYWTSRXYffgaJiZcpUV+GAv9g4Zh022rLwDsRwtGZvZgel/t5o7tD9Jbv/EtkSGiQfaWe7AckpEdM5IAZtiDGc58iXfLHax9ZMkHoj1JuR32q1uS/mSefvb0MVQE/fjHf2LC0TB3j2kfhA0zHvsUgqKHRnzMfsZqVKD+G2b1BX/eecA2Ocl3U5HuwWzLg0PXBAeV2jukNIGsdbpzfixpuSj/QACLZbKJ5AzMEfgR2PkaXPaDmw+PkJP3xYA49JFxhAjTcMm0ItoSAyHPD3jnsZIDfSvZAGMfQS+XMk/ZDNbq7RpH8Qpgmyk4bnyE2M1M5cS87Z6U3LrO8/Tld7EXkf/aDzXSWOQLBeQNOxwHMkzEfzoqZxUkhxzys5lAP9Qw2LgN/MlSj6ZjGoFny81x+h6IlgZ0a0EssPhpDmx4Eeo9ptG39Yz+cfDGuFBtQmIzb40LGjlQACnWG3idFDNaEDD1wg35q3Fi9/2eWzV0Rf7ouwPMhBTYkbgY1GXCZ8zg42+N1SmrRmLMiSxptzgljiVJnnHwbiR4fCfpBGOH0Dm9ntaJOgPC0/Da",
+      "tags": [
+        [
+          "p",
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        ]
+      ],
+      "kind": 1059,
+      "pubkey": "ba93130d8b9333bbb9627353e2858412a4092ed5e0dd048a5de4d9178e97c7b2",
+      "id": "b0bf8a5c5950d498d87f3e4c3e20955b7f86073345be130b564b788c285117d0",
+      "sig": "df981fc56b43a66a104fb3a1840e40b96299f9e1cad04828a8f21a9e260953adfbc5380bb7a3d749b45464858908a9f0162b807444156104516a4325f8d16673"
+    },
+    "relays": ["wss://recipient.example"],
+    "recipientKeyHex": "0000000000000000000000000000000000000000000000000000000000000002",
+    "expectedRumor": {
+      "created_at": 1796564230,
+      "content": "Synthetic pre-migration NIP-17 message",
+      "tags": [
+        [
+          "p",
+          "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+        ]
+      ],
+      "kind": 14,
+      "pubkey": "65fc18b3cadf342195f13878414a269913a41d8d3b91a20f57e3d0b39b530e16",
+      "id": "c48577b0443e2b52987d6ef35114649dc86c06d6e3b50d50018eb93ecf915775"
+    }
+  }
+}

@@ -122,10 +122,18 @@
 </template>
 
 <script lang="ts">
-import { defineComponent, ref, computed, watch, onMounted } from "vue";
+import {
+  defineComponent,
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+} from "vue";
 import { useRouter } from "vue-router";
 import { useMintRecommendationsStore } from "src/stores/mintRecommendations";
 import { useMintsStore, MintClass } from "src/stores/mints";
+import { useNostrStore } from "src/stores/nostr";
 import MintInfoContainer from "./MintInfoContainer.vue";
 import { notifyError, notifySuccess } from "src/js/notify";
 
@@ -141,8 +149,12 @@ export default defineComponent({
     const router = useRouter();
     const recsStore = useMintRecommendationsStore();
     const mints = useMintsStore();
+    const nostr = useNostrStore();
 
     const discovering = ref(false);
+    let subscription:
+      | ReturnType<typeof recsStore.startSubscriptions>
+      | undefined;
 
     const recommendations = computed(() => recsStore.recommendations);
     const isExistingMint = (url: string) =>
@@ -197,12 +209,10 @@ export default defineComponent({
     const discover = async () => {
       discovering.value = true;
       try {
+        subscription ??= recsStore.startSubscriptions();
         // ensure cached reviews from IndexedDB are visible immediately
-        await (recsStore as any).hydrateFromDb?.();
-        recsStore.clearDiscoveryCaches();
-        // recsStore.clearRecommendations();
-        // Start live updates immediately
-        recsStore.startSubscriptions();
+        await recsStore.hydrateFromDb();
+        void recsStore.clearDiscoveryCaches();
         // Kick off initial fetches and keep spinner until both complete
         const pInfos = recsStore.fetchMintInfos();
         const pReviews = recsStore.fetchReviews();
@@ -211,6 +221,16 @@ export default defineComponent({
         discovering.value = false;
       }
     };
+
+    watch(
+      () => [...nostr.relays],
+      () => {
+        if (!subscription) return;
+        void subscription.close();
+        subscription = recsStore.startSubscriptions();
+      }
+    );
+    onBeforeUnmount(() => void subscription?.close());
 
     onMounted(() => {
       if (props.autoDiscover) {

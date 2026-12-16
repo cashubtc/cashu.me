@@ -334,7 +334,6 @@
 <script lang="ts">
 import { defineComponent } from "vue";
 import { useNostrStore } from "src/stores/nostr";
-import NDK from "@nostr-dev-kit/ndk";
 import { nip19 } from "nostr-tools";
 import { useMintRecommendationsStore } from "src/stores/mintRecommendations";
 import { useNostrUserStore } from "src/stores/nostrUser";
@@ -428,28 +427,16 @@ export default defineComponent({
       if (hop === 2) return "amber-5";
       return "";
     },
-    async ensureNdk() {
-      const nostr = useNostrStore();
-      if (!nostr.connected || !nostr.ndk) nostr.initNdkReadOnly();
-      return nostr.ndk as unknown as NDK;
-    },
     async fetchProfileFor(pk: string) {
       // Skip if already loaded or currently loading
       if (this.profiles[pk] || this.loadingProfiles.has(pk)) return;
 
       this.loadingProfiles.add(pk);
       try {
-        const ndk = await this.ensureNdk();
-        // @ts-ignore
-        const user = ndk.getUser({ pubkey: pk });
-        // @ts-ignore
-        await user.fetchProfile();
-        const name =
-          (user.profile as any)?.name ||
-          (user.profile as any)?.display_name ||
-          "";
-        const picture =
-          (user.profile as any)?.image || (user.profile as any)?.picture || "";
+        const profile = await useNostrUserStore().fetchProfileFor(pk);
+        if (!profile) return;
+        const name = profile.name || profile.display_name || "";
+        const picture = profile.picture || profile.image || "";
         this.profiles = { ...this.profiles, [pk]: { name, picture } };
       } catch (error) {
         console.warn(`Failed to fetch profile for ${pk}:`, error);

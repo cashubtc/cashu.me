@@ -1,9 +1,8 @@
 import type { MintQuoteState } from "@cashu/cashu-ts";
-import NDK, { NDKEvent } from "@nostr-dev-kit/ndk";
 import { StorageSerializers, useLocalStorage } from "@vueuse/core";
 import { defineStore } from "pinia";
 import { date } from "quasar";
-import { nip19 } from "nostr-tools";
+import { nip19, nip98 } from "nostr-tools";
 import { markRaw } from "vue";
 import { notifyApiError, notifyError } from "src/js/notify";
 import { useTransactionWorkerStore } from "src/stores/transactionWorker";
@@ -64,7 +63,6 @@ type UsernameQuote = { username: string; creq: string };
 const NPUB_CASH_BASE_HOST = "npub.cash";
 const NPUB_CASH_STORAGE_VERSION = "1";
 const NPUB_CASH_STORAGE_PREFIX = "cashu.npubcash";
-const NIP_98_KIND = 27235;
 const QUOTE_PAGE_SIZE = 50;
 const QUOTE_SYNC_DEBOUNCE_MS = 250;
 const QUOTE_RECONNECT_MAX_MS = 30_000;
@@ -760,16 +758,9 @@ export const useNpubCashStore = defineStore("npubCash", {
     ): Promise<string> {
       const nostrStore = useNostrStore();
       await nostrStore.initSignerIfNotSet();
-      const nip98Event = new NDKEvent(new NDK());
-      nip98Event.kind = NIP_98_KIND;
-      nip98Event.content = "";
-      nip98Event.tags = [
-        ["u", url],
-        ["method", method],
-      ];
-      await nip98Event.sign(nostrStore.signer);
-      const eventString = JSON.stringify(nip98Event.rawEvent());
-      return btoa(eventString);
+      const signer = nostrStore.signer;
+      if (!signer) throw new Error("No Nostr signer connected");
+      return nip98.getToken(url, method, (event) => signer.signEvent(event));
     },
   },
 });

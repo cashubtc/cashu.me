@@ -1,0 +1,45 @@
+{
+  "seed": {
+    "localStorage": {
+      "cashu.ndk.pubkey": "65fc18b3cadf342195f13878414a269913a41d8d3b91a20f57e3d0b39b530e16",
+      "cashu.ndk.signerType": "SEED",
+      "cashu.ndk.seedSignerPrivateKey": "9cb1a42c04aa5f72ae02023a97d59891b88f37f639c1169a719a1cef259b1a17",
+      "cashu.ndk.seedSignerPublicKey": "65fc18b3cadf342195f13878414a269913a41d8d3b91a20f57e3d0b39b530e16",
+      "cashu.ndk.lastEventTimestamp": "0",
+      "cashu.ndk.nip17EventIdsWeHaveSeen": "[]",
+      "cashu.nostr.relays": "[\"wss://relay.example\"]",
+      "cashu.settings.defaultNostrRelays": "[\"wss://relay.example\"]"
+    },
+    "signedEvent": {
+      "created_at": 1796564230,
+      "content": "Hello, world!",
+      "tags": [],
+      "kind": 1,
+      "pubkey": "65fc18b3cadf342195f13878414a269913a41d8d3b91a20f57e3d0b39b530e16",
+      "id": "047768b3d9597be3eeb016e74d0493974927f974c041e9a52be0dbf5db066417",
+      "sig": "d730874d8b7a5f271d75d76943ea53e01c7b5bc7cca63494eb7673f7bdba38bf52ed411cf755907ff578a1abf8d26fa51eaf2787cff58bdef5e70eb4e688417c"
+    }
+  },
+  "imported": {
+    "localStorage": {
+      "cashu.ndk.pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "cashu.ndk.signerType": "PRIVATEKEY",
+      "cashu.ndk.privateKeySignerPrivateKey": "0000000000000000000000000000000000000000000000000000000000000003",
+      "cashu.ndk.seedSignerPrivateKey": "9cb1a42c04aa5f72ae02023a97d59891b88f37f639c1169a719a1cef259b1a17",
+      "cashu.ndk.seedSignerPublicKey": "65fc18b3cadf342195f13878414a269913a41d8d3b91a20f57e3d0b39b530e16",
+      "cashu.ndk.lastEventTimestamp": "0",
+      "cashu.ndk.nip17EventIdsWeHaveSeen": "[]",
+      "cashu.nostr.relays": "[\"wss://relay.example\"]",
+      "cashu.settings.defaultNostrRelays": "[\"wss://relay.example\"]"
+    },
+    "signedEvent": {
+      "created_at": 1796564230,
+      "content": "Hello, world!",
+      "tags": [],
+      "kind": 1,
+      "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "id": "fd020048f24e263ca2b1da1fd293fca04e7163a80ca3cc00537152551681657c",
+      "sig": "b7346dcbb968add8e9ba93a77174da63abbbda71561e7179c5c107a9018b6e05c8eef3eb19efc2c3f7734ccda2d10bca6ce94b4c4b9f19f8db81fee7dbd6072c"
+    }
+  }
+}

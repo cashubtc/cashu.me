@@ -1,7 +1,8 @@
 import { defineStore } from "pinia";
-import NDK, { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
-import { useSettingsStore } from "./settings";
-import { useNostrStore } from "./nostr";
+import { markRaw } from "vue";
+import { compareEvents, type Event } from "nostr-tools";
+import { queryRelayEvents, subscribeToRelayEvents } from "src/js/nostr-relays";
+import { useNostrStore } from "src/stores/nostr";
 import { useLocalStorage } from "@vueuse/core";
 import Dexie from "dexie";
 
@@ -11,7 +12,7 @@ export type MintReview = {
   created_at: number;
   rating: number | null;
   comment: string;
-  raw: any;
+  raw: Event;
 };
 
 export type MintRecommendation = {
@@ -36,10 +37,52 @@ function parseRatingAndComment(content: string): {
   return { rating, comment };
 }
 
+function mintUrls(event: Event) {
+  return event.tags
+    .filter(([name, value]) => name === "u" && value?.startsWith("http"))
+    .map(([, value]) => value);
+}
+
+function identifier(event: Event) {
+  return event.tags.find(([name]) => name === "d")?.[1] ?? "";
+}
+
+function latestReviewsByMint(rows: ReviewRow[]) {
+  const addresses = new Set<string>();
+  const grouped = new Map<string, Map<string, MintReview>>();
+  for (const { url, ...review } of rows.sort((a, b) =>
+    compareEvents(a.raw, b.raw)
+  )) {
+    const address = `${review.pubkey}:${identifier(review.raw)}`;
+    if (addresses.has(address)) continue;
+    addresses.add(address);
+
+    // Reviews are replaceable by address and each author contributes once per mint.
+    for (const mintUrl of new Set([url, ...mintUrls(review.raw)])) {
+      const authors = grouped.get(mintUrl) ?? new Map<string, MintReview>();
+      if (!authors.has(review.pubkey)) authors.set(review.pubkey, review);
+      grouped.set(mintUrl, authors);
+    }
+  }
+  return new Map(
+    [...grouped].map(([url, authors]) => [url, [...authors.values()].reverse()])
+  );
+}
+
+function latestMintInfos(rows: InfoRow[]) {
+  return new Map(
+    rows
+      .sort(
+        (a, b) =>
+          a.created_at - b.created_at ||
+          (b.eventId ?? "").localeCompare(a.eventId ?? "")
+      )
+      .map((row) => [`${row.pubkey}:${row.d}`, row])
+  );
+}
+
 export const useMintRecommendationsStore = defineStore("mintRecommendations", {
   state: () => ({
-    ndk: {} as NDK,
-    connected: false,
     // Dexie DB handle
     dbInitialized: false,
     dbHydrated: false,
@@ -56,108 +99,61 @@ export const useMintRecommendationsStore = defineStore("mintRecommendations", {
       "cashu.ndk.mintRecommendations",
       []
     ),
-    subsActive: false,
   }),
   actions: {
     initDb: async function () {
       if (this.dbInitialized && this.db) return;
-      this.db = new MintReviewsDB();
+      this.db ??= markRaw(new MintReviewsDB());
       await this.db.open();
       this.dbInitialized = true;
     },
     ensureDbInitialized: async function () {
       if (!this.dbInitialized || !this.db) await this.initDb();
     },
-    init: function () {
-      if (this.connected) return;
-      const settings = useSettingsStore();
-      const nostr = useNostrStore();
-      if (!nostr.ndk || !(nostr.ndk as any).pool) nostr.initNdkReadOnly();
-      this.ndk =
-        nostr.ndk ||
-        new NDK({ explicitRelayUrls: settings.defaultNostrRelays });
-      this.ndk.connect();
-      this.connected = true;
-      this.ensureDbInitialized();
-      this.hydrateFromDb();
-    },
     // Load all reviews from DB into a lightweight cache for instant UI and build aggregates
     hydrateFromDb: async function () {
-      try {
-        if (this.dbHydrated) return;
-        await this.ensureDbInitialized();
-        const rows = await (this.db as MintReviewsDB).reviews.toArray();
-        const map = new Map<string, MintReview[]>();
-        for (const r of rows) {
-          if (!r || !r.url || !r.eventId) continue;
-          const list = map.get(r.url) || [];
-          list.push({
-            eventId: r.eventId,
-            pubkey: r.pubkey,
-            created_at: r.created_at,
-            rating: r.rating,
-            comment: r.comment,
-            raw: r.raw,
-          });
-          map.set(r.url, list);
-        }
-        for (const [url, list] of map.entries()) {
-          list.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
-          this.urlReviews.set(url, list);
-        }
-        this.dbHydrated = true;
-        await this.rebuildAggregates();
-        // After hydration, opportunistically refetch stale HTTP info within interval
-        //void this.refetchStaleHttpInfoForKnownMints();
-      } catch {}
+      if (!this.dbHydrated) await this.rebuildAggregates();
     },
     fetchMintInfos: async function () {
-      this.init();
-      await this.ensureDbInitialized();
-      const filter: NDKFilter = { kinds: [38172 as NDKKind], limit: 5000 };
-      const events = await this.ndk.fetchEvents(filter);
-      for (const ev of events) await this.handleMintInfoEvent(ev);
-      await this.rebuildAggregates();
+      await this.hydrateFromDb();
+      const events = await queryRelayEvents(useNostrStore().relays, {
+        kinds: [38172],
+        limit: 5000,
+      });
+      await this.handleMintInfoEvents(events);
     },
     fetchReviews: async function () {
-      this.init();
-      await this.ensureDbInitialized();
-      const filter: NDKFilter = {
-        kinds: [38000 as NDKKind],
-        ["#k"]: ["38172"],
+      await this.hydrateFromDb();
+      const events = await queryRelayEvents(useNostrStore().relays, {
+        kinds: [38000],
+        "#k": ["38172"],
         limit: 5000,
-      } as any;
-      const events = await this.ndk.fetchEvents(filter);
-      for (const ev of events) await this.handleReviewEvent(ev);
-      await this.rebuildAggregates();
+      });
+      await this.handleReviewEvents(events);
     },
     fetchReviewsForUrl: async function (url: string) {
       try {
-        this.init();
         if (!url || typeof url !== "string" || !url.startsWith("http")) return;
-        const filter: NDKFilter = {
-          kinds: [38000 as NDKKind],
-          ["#k"]: ["38172"],
-          ["#u"]: [url],
+        await this.hydrateFromDb();
+        const events = await queryRelayEvents(useNostrStore().relays, {
+          kinds: [38000],
+          "#k": ["38172"],
+          "#u": [url],
           limit: 5000,
-        } as any;
-        const events = await this.ndk.fetchEvents(filter);
-        for (const ev of events) await this.handleReviewEvent(ev);
-        await this.rebuildAggregates();
+        });
+        await this.handleReviewEvents(events);
       } catch {}
     },
     fetchMintInfoForUrl: async function (url: string) {
       try {
-        this.init();
         if (!url || typeof url !== "string" || !url.startsWith("http")) return;
-        const filter: NDKFilter = {
-          kinds: [38172 as NDKKind],
-          ["#u"]: [url],
+        await this.hydrateFromDb();
+        const events = await queryRelayEvents(useNostrStore().relays, {
+          kinds: [38172],
+          "#u": [url],
           limit: 1000,
-        } as any;
-        const events = await this.ndk.fetchEvents(filter);
-        for (const ev of events) await this.handleMintInfoEvent(ev);
-        await this.rebuildAggregates();
+        });
+        await this.handleMintInfoEvents(events);
       } catch {}
     },
     clearRecommendations: function () {
@@ -182,35 +178,37 @@ export const useMintRecommendationsStore = defineStore("mintRecommendations", {
       return this.recommendations;
     },
     startSubscriptions: function () {
-      if (this.subsActive) return;
-      this.init();
-      this.hydrateFromDb();
-      const subInfos = this.ndk.subscribe(
-        { kinds: [38172 as NDKKind] } as NDKFilter,
-        { closeOnEose: false, groupable: false }
-      );
-      subInfos.on("event", async (ev: NDKEvent) => {
-        await this.handleMintInfoEvent(ev);
-        try {
-          const u = ev.tags.find(
-            (t) => t[0] === "u" && (t[2] === "cashu" || t.length >= 2)
-          )?.[1];
-          if (typeof u === "string" && u.startsWith("http")) {
-            // Kick off HTTP info fetch (concurrency-limited via scheduler)
-            void this.scheduleHttpInfoFetches([u], 20, 100, this.infoTimeoutMs);
+      const relays = useNostrStore().relays;
+      const onSaveError = (error: unknown) =>
+        console.error("Failed to save mint discovery event", error);
+      const infos = subscribeToRelayEvents(
+        relays,
+        { kinds: [38172] },
+        async (event) => {
+          try {
+            const urls = await this.handleMintInfoEvents([event]);
+            if (urls.length)
+              void this.scheduleHttpInfoFetches(
+                urls,
+                20,
+                100,
+                this.infoTimeoutMs
+              );
+          } catch (error) {
+            onSaveError(error);
           }
-        } catch {}
-        void this.rebuildAggregates();
-      });
-      const subReviews = this.ndk.subscribe(
-        { kinds: [38000 as NDKKind] } as NDKFilter,
-        { closeOnEose: false, groupable: false }
+        }
       );
-      subReviews.on("event", async (ev: NDKEvent) => {
-        await this.handleReviewEvent(ev);
-        void this.rebuildAggregates();
-      });
-      this.subsActive = true;
+      const reviews = subscribeToRelayEvents(
+        relays,
+        { kinds: [38000] },
+        (event) => void this.handleReviewEvent(event).catch(onSaveError)
+      );
+      return {
+        async close() {
+          await Promise.all([infos.close(), reviews.close()]);
+        },
+      };
     },
     requestMintHttpInfo: async function (url: string, timeoutMs?: number) {
       try {
@@ -354,86 +352,98 @@ export const useMintRecommendationsStore = defineStore("mintRecommendations", {
     hasHttpInfo: function (url: string): boolean {
       return this.httpInfoByUrl.has(url);
     },
-    handleMintInfoEvent: async function (ev: NDKEvent) {
-      try {
-        if (ev.kind !== 38172) return;
-        const u = ev.tags.find(
-          (t) => t[0] === "u" && (t[2] === "cashu" || t.length >= 2)
-        )?.[1];
-        if (!u || typeof u !== "string" || !u.startsWith("http")) return;
-        let content: any = undefined;
+    handleMintInfoEvents: async function (events: Event[]) {
+      const rows: InfoRow[] = [];
+      for (const event of events) {
+        const [url] = mintUrls(event);
+        if (event.kind !== 38172 || !url) continue;
+        let content: unknown;
         try {
-          content = ev.content ? JSON.parse(ev.content) : undefined;
+          content = JSON.parse(event.content);
         } catch {}
-        const row: InfoRow = {
-          url: u,
-          pubkey: ev.pubkey,
-          d: ev.tagValue("d") || "",
+        rows.push({
+          url,
+          pubkey: event.pubkey,
+          d: identifier(event),
           content,
-          created_at: ev.created_at || 0,
-        };
-        await (this.db as MintReviewsDB).infos.add(row);
-      } catch {}
-    },
-    upsertReviewForUrl: async function (url: string, review: MintReview) {
-      if (!url || !url.startsWith("http")) return;
-      const list = this.urlReviews.get(url) || [];
-      if (list.some((r) => r.eventId === review.eventId)) return;
-      const withoutSameAuthor = list.filter((r) => r.pubkey !== review.pubkey);
-      withoutSameAuthor.push(review);
-      withoutSameAuthor.sort(
-        (a, b) => (a.created_at || 0) - (b.created_at || 0)
-      );
-      this.urlReviews.set(url, withoutSameAuthor);
-      await this.persistReviewRow(url, review);
-    },
-    handleReviewEvent: async function (ev: NDKEvent) {
-      try {
-        if (ev.kind !== 38000) return;
-        const kTag = ev.tags.find((t) => t[0] === "k");
-        if (!kTag || kTag[1] !== "38172") return;
-        const uTags = ev.tags.filter(
-          (t) => t[0] === "u" && (t[2] === "cashu" || t.length >= 2)
-        );
-        if (!uTags.length) return;
-        const { rating, comment } = parseRatingAndComment(ev.content || "");
-        const review: MintReview = {
-          eventId: ev.id,
-          pubkey: ev.pubkey,
-          created_at: ev.created_at || 0,
-          rating,
-          comment,
-          raw: ev.rawEvent(),
-        };
-        for (const u of uTags) {
-          const url = u[1];
-          if (typeof url === "string" && url.startsWith("http")) {
-            await this.upsertReviewForUrl(url, review);
+          created_at: event.created_at,
+          eventId: event.id,
+        });
+      }
+      if (!rows.length) return [];
+
+      await this.ensureDbInitialized();
+      const db = this.db as MintReviewsDB;
+      const urls = await db.transaction("rw", db.infos, () =>
+        db.infos.toArray().then((saved) => {
+          const current = latestMintInfos(saved);
+          const next = latestMintInfos([...current.values(), ...rows]);
+          const changes: InfoRow[] = [];
+          for (const [address, row] of next) {
+            const existing = current.get(address);
+            if (row !== existing && row.eventId !== existing?.eventId) {
+              changes.push({ ...row, id: existing?.id });
+            }
           }
-        }
-      } catch {}
+          if (!changes.length) return [];
+          return db.infos
+            .bulkPut(changes)
+            .then(() => changes.map(({ url }) => url));
+        })
+      );
+      if (urls.length) await this.rebuildAggregates();
+      return urls;
+    },
+    handleReviewEvent: async function (event: Event) {
+      await this.handleReviewEvents([event]);
+    },
+    handleReviewEvents: async function (events: Event[]) {
+      const rows: ReviewRow[] = [];
+      for (const event of events) {
+        if (
+          event.kind !== 38000 ||
+          event.tags.find(([name]) => name === "k")?.[1] !== "38172"
+        )
+          continue;
+        const [url] = mintUrls(event);
+        if (!url) continue;
+        rows.push({
+          eventId: event.id,
+          url,
+          pubkey: event.pubkey,
+          created_at: event.created_at,
+          ...parseRatingAndComment(event.content),
+          raw: event,
+        });
+      }
+      if (!rows.length) return;
+
+      await this.ensureDbInitialized();
+      await (this.db as MintReviewsDB).reviews.bulkPut(rows);
+      await this.rebuildAggregates();
     },
     rebuildAggregates: async function () {
       try {
         await this.ensureDbInitialized();
-        const [reviews, infos, httpRows] = await Promise.all([
-          (this.db as MintReviewsDB).reviews.toArray(),
-          (this.db as MintReviewsDB).infos.toArray(),
-          (this.db as MintReviewsDB).httpInfo.toArray(),
-        ]);
-        const urlSet = new Set<string>();
-        reviews.forEach((r) => r.url && urlSet.add(r.url));
-        infos.forEach((i) => i.url && urlSet.add(i.url));
-        httpRows.forEach((h) => h.url && urlSet.add(h.url));
-
-        // Group reviews by URL
-        const grouped = new Map<string, ReviewRow[]>();
-        for (const r of reviews) {
-          if (!r.url) continue;
-          const list = grouped.get(r.url) || [];
-          list.push(r);
-          grouped.set(r.url, list);
-        }
+        const db = this.db as MintReviewsDB;
+        const [reviews, infos, httpRows] = await db.transaction(
+          "r",
+          db.reviews,
+          db.infos,
+          db.httpInfo,
+          () =>
+            Dexie.Promise.all([
+              db.reviews.toArray(),
+              db.infos.toArray(),
+              db.httpInfo.toArray(),
+            ])
+        );
+        const grouped = latestReviewsByMint(reviews);
+        this.urlReviews = grouped;
+        const urlSet = new Set(grouped.keys());
+        for (const info of latestMintInfos(infos).values())
+          urlSet.add(info.url);
+        for (const row of httpRows) urlSet.add(row.url);
 
         const httpByUrl = new Map<string, HttpInfoRow>();
         // Refresh in-memory cache from Dexie and build quick lookups
@@ -457,7 +467,6 @@ export const useMintRecommendationsStore = defineStore("mintRecommendations", {
             url,
             reviewsCount: list.length,
             averageRating: avg,
-            reviews: [],
             info: http?.info ?? undefined,
             error: !!http?.error || false,
             lastHttpInfoFetchAt: http?.fetchedAt ?? undefined,
@@ -469,49 +478,12 @@ export const useMintRecommendationsStore = defineStore("mintRecommendations", {
             (b.averageRating || 0) - (a.averageRating || 0)
         );
         this.recommendations = recs;
-      } catch {}
-    },
-    persistReviewRow: async function (url: string, review: MintReview) {
-      try {
-        await this.ensureDbInitialized();
-        const row: ReviewRow = {
-          eventId: review.eventId,
-          url,
-          pubkey: review.pubkey,
-          created_at: review.created_at,
-          rating: review.rating,
-          comment: review.comment,
-          raw: review.raw,
-        };
-        await (this.db as MintReviewsDB).reviews.put(row);
+        this.dbHydrated = true;
       } catch {}
     },
     getReviewsForUrl: async function (url: string): Promise<MintReview[]> {
-      try {
-        await this.ensureDbInitialized();
-        if (!url) return [];
-        const rows = await (this.db as MintReviewsDB).reviews
-          .where("url")
-          .equals(url)
-          .sortBy("created_at");
-        const list = rows.map(
-          (r) =>
-            ({
-              eventId: r.eventId,
-              pubkey: r.pubkey,
-              created_at: r.created_at,
-              rating: r.rating,
-              comment: r.comment,
-              raw: r.raw,
-            } as MintReview)
-        );
-        list.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
-        this.urlReviews.set(url, list);
-        await this.rebuildAggregates();
-        return list;
-      } catch {
-        return [];
-      }
+      await this.hydrateFromDb();
+      return this.urlReviews.get(url) ?? [];
     },
     getAverageForUrl: function (url: string): number | null {
       const rec = this.recommendations.find((r) => r.url === url);
@@ -554,21 +526,15 @@ class MintReviewsDB extends Dexie {
   }
 }
 
-type ReviewRow = {
-  eventId: string;
-  url: string;
-  pubkey: string;
-  created_at: number;
-  rating: number | null;
-  comment: string;
-  raw: any;
-};
+type ReviewRow = MintReview & { url: string };
 
 type InfoRow = {
+  id?: number;
+  eventId?: string;
   url: string;
   pubkey: string;
   d: string;
-  content?: any;
+  content?: unknown;
   created_at: number;
 };
 
