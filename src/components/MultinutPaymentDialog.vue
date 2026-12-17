@@ -302,6 +302,7 @@ import { useUiStore } from "src/stores/ui";
 import { notifyError, notifySuccess } from "src/js/notify";
 import { sumProofAmounts } from "src/js/proofs";
 import { getShortUrl } from "src/js/wallet-helpers";
+import { assertMeltQuoteBatchWithinAllowance } from "src/js/bolt11";
 
 export default defineComponent({
   name: "MultinutPaymentDialog",
@@ -850,6 +851,8 @@ export default defineComponent({
       const uiStore = useUiStore();
       //
       const totalQuoteAmount = this.payInvoiceData.meltQuote.response.amount;
+      const totalFeeReserve =
+        this.payInvoiceData.meltQuote.response.fee_reserve;
       const activeUnit = useMintsStore().activeUnit;
       // update selected mints
       this.selectedMints.forEach((mint) => {
@@ -933,6 +936,11 @@ export default defineComponent({
 
         // Filter out null values (for mints with partialAmount <= 0)
         mintsToQuotes = mintsToQuotes.filter((item) => item !== null);
+        assertMeltQuoteBatchWithinAllowance(
+          mintsToQuotes.map(([, quote]) => quote),
+          totalQuoteAmount,
+          totalFeeReserve
+        );
 
         // Phase 3: Execute payments
         data = await Promise.all(
