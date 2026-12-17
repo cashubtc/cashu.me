@@ -27,6 +27,7 @@ import { notifyWarning } from "src/js/notify";
 import { PaymentMethod } from "src/stores/walletTypes";
 import { ensurePaymentMethodMintActive } from "src/js/mint-payment-methods";
 import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
+import { assertBolt11MeltQuoteAmount } from "src/js/bolt11";
 import { usePaymentHistoryStore } from "./paymentHistory";
 
 // These actions are implemented as regular functions that rely on dynamic `this`
@@ -229,7 +230,11 @@ export async function meltQuoteBolt11(
   }
 
   mintStore.assertMintError(data);
-  return normalizeMeltQuote(data);
+  const quote = normalizeMeltQuote(data);
+  assertBolt11MeltQuoteAmount(quote, request, {
+    mppAmountSats: mpp_amount,
+  });
+  return quote;
 }
 
 export async function meltInvoiceDataBolt11(
@@ -245,6 +250,12 @@ export async function meltInvoiceDataBolt11(
     throw new Error("no quote found.");
   }
   const request = this.payInvoiceData.invoice.request;
+  const amountMsat =
+    this.payInvoiceData.invoice.sat === 0 &&
+    Number(this.payInvoiceData.input.amount) > 0
+      ? Number(this.payInvoiceData.input.amount) * 1000
+      : undefined;
+  assertBolt11MeltQuoteAmount(quote, request, { amountMsat });
   if (
     this.invoiceHistory.find(
       (i: InvoiceHistory) =>
