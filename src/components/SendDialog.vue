@@ -240,28 +240,30 @@ export default defineComponent({
         this.showSendDialog = false;
         return;
       }
-      this.payInvoiceData.show = true;
-      // No parseable request for custom methods: the user declares the
-      // amount (and optional memo) directly.
-      this.payInvoiceData.invoice = Object.freeze({
-        custom: method,
-        request: "",
-        memo: "",
-        sat: 0,
-      }) as any;
-      this.payInvoiceData.lnurlpay = null;
-      this.payInvoiceData.domain = "";
-      this.payInvoiceData.lnurlauth = null;
-      this.payInvoiceData.paymentMethod = method;
+      Object.assign(this.payInvoiceData, {
+        show: true,
+        invoice: Object.freeze({
+          custom: method,
+          request: "",
+          memo: "",
+          sat: 0,
+        }) as any,
+        lnurlpay: null,
+        domain: "",
+        lnurlauth: null,
+        paymentMethod: method,
+      });
       this.payInvoiceData.meltQuote.error = "";
       this.payInvoiceData.meltQuote.response = {
         quote: "",
         amount: 0,
         fee_reserve: 0,
       };
-      this.payInvoiceData.input.request = "";
-      this.payInvoiceData.input.amount = undefined;
-      this.payInvoiceData.input.comment = "";
+      Object.assign(this.payInvoiceData.input, {
+        request: "",
+        amount: undefined,
+        comment: "",
+      });
       this.camera.show = false;
       this.showSendDialog = false;
     },

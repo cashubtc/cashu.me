@@ -23,7 +23,7 @@ export type PaymentMethodLimits = {
 
 export function mintPaymentMethodLimits(
   mint: StoredMint | undefined,
-  method: PaymentMethod,
+  method: PaymentMethodId,
   operation: MintOperation = "mint",
   unit?: string
 ): PaymentMethodLimits | null {
@@ -195,9 +195,6 @@ export async function ensurePaymentMethodMintActive(
   return { ok: true };
 }
 
-// Generic methods are well-formed, non-built-in NUT-04/05 advertisements
-// driven through cashu-ts' method-parametrized quote endpoints.
-
 export type AdvertisedPaymentMethod = {
   method: string;
   method_name?: string;
@@ -216,8 +213,13 @@ function advertisedMethods(
     operation === "melt"
       ? mint.info?.nuts?.[5] || mint.info?.nuts?.["5"] || ({} as any)
       : nut4Config(mint.info);
-  if (nut.disabled === true || nut.supported === false) return [];
-  if (!Array.isArray(nut.methods)) return [];
+  if (
+    nut.disabled === true ||
+    nut.supported === false ||
+    !Array.isArray(nut.methods)
+  ) {
+    return [];
+  }
   return nut.methods.filter(
     (m: any) => m && m.disabled !== true && isValidCustomMethodName(m.method)
   );
@@ -230,8 +232,12 @@ export function customPaymentMethods(
 ): AdvertisedPaymentMethod[] {
   const seen = new Set<string>();
   return advertisedMethods(mint, operation).filter((m) => {
-    if (!isCustomPaymentMethod(m.method)) return false;
-    if (unit && m.unit && m.unit !== unit) return false;
+    if (
+      !isCustomPaymentMethod(m.method) ||
+      (unit && m.unit && m.unit !== unit)
+    ) {
+      return false;
+    }
     if (seen.has(m.method)) return false;
     seen.add(m.method);
     return true;
@@ -244,52 +250,27 @@ export function customPaymentMethodsForMints(
   unit?: string
 ): AdvertisedPaymentMethod[] {
   const seen = new Set<string>();
-  const result: AdvertisedPaymentMethod[] = [];
-  for (const mint of mints) {
-    for (const m of customPaymentMethods(mint, operation, unit)) {
-      if (seen.has(m.method)) continue;
+  return mints.flatMap((mint) =>
+    customPaymentMethods(mint, operation, unit).filter((m) => {
+      if (seen.has(m.method)) return false;
       seen.add(m.method);
-      result.push(m);
-    }
-  }
-  return result;
-}
-
-export function advertisedPaymentMethod(
-  mint: StoredMint | undefined,
-  method: string,
-  operation: MintOperation = "mint",
-  unit?: string
-): AdvertisedPaymentMethod | null {
-  if (!mint) return null;
-  return (
-    advertisedMethods(mint, operation).find(
-      (m) => m.method === method && (!unit || !m.unit || m.unit === unit)
-    ) ?? null
+      return true;
+    })
   );
 }
 
-// Prefer NUT-06's method_name, with cdk-compatible derivation as fallback.
 const MAX_METHOD_NAME_LENGTH = 30;
-
-function containsControlChars(value: string): boolean {
-  for (const ch of value) {
-    const code = ch.codePointAt(0) ?? 0;
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
 
 export function advertisedDisplayName(
   entry: AdvertisedPaymentMethod | null | undefined
 ): string {
   const name =
     typeof entry?.method_name === "string" ? entry.method_name.trim() : "";
-  if (
-    name.length > 0 &&
-    name.length <= MAX_METHOD_NAME_LENGTH &&
-    !containsControlChars(name)
-  ) {
+  const hasControl = [...name].some((ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    return code < 32 || code === 127;
+  });
+  if (name.length > 0 && name.length <= MAX_METHOD_NAME_LENGTH && !hasControl) {
     return name;
   }
   return entry?.method ? paymentMethodLabel(entry.method) : "";
@@ -301,12 +282,11 @@ export function paymentMethodDisplayName(
   operation: MintOperation = "mint",
   unit?: string
 ): string {
-  const entry = advertisedPaymentMethod(
-    mint,
-    basePaymentMethod(method),
-    operation,
-    unit
-  );
-  if (entry) return advertisedDisplayName(entry);
-  return paymentMethodLabel(method);
+  const base = basePaymentMethod(method);
+  const entry = mint
+    ? advertisedMethods(mint, operation).find(
+        (m) => m.method === base && (!unit || !m.unit || m.unit === unit)
+      )
+    : undefined;
+  return entry ? advertisedDisplayName(entry) : paymentMethodLabel(method);
 }

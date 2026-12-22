@@ -1,10 +1,13 @@
 import { currentDateStr } from "src/js/utils";
 import { useMintsStore } from "./mints";
 import { useProofsStore } from "./proofs";
-import { type MutexPriority, useUiStore } from "src/stores/ui";
-import { Wallet } from "@cashu/cashu-ts";
-import * as nobleSecp256k1 from "@noble/secp256k1";
-import { bytesToHex } from "@noble/hashes/utils";
+import { useUiStore } from "src/stores/ui";
+import {
+  Wallet,
+  createRandomSecretKey,
+  getPubKeyFromPrivKey,
+} from "@cashu/cashu-ts";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { notifyApiError, notify, notifySuccess } from "src/js/notify";
 import type { InvoiceHistory } from "./wallet";
 import { useTransactionWorkerStore } from "./transactionWorker";
@@ -14,23 +17,17 @@ import {
   subpaymentMethod,
 } from "src/stores/walletTypes";
 import { paymentMethodDisplayName } from "src/js/mint-payment-methods";
-import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
+import { normalizeMeltQuote } from "./walletMelt";
 import { createSubpaymentHistoryQuote } from "src/js/invoice-history";
 import { usePaymentHistoryStore } from "./paymentHistory";
 import { normalizeCashuQuoteAmounts } from "src/js/cashu-amount";
 
-// Generic NUT-04/05 methods use cashu-ts' method-parametrized endpoints and
-// reusable amount_paid/amount_issued accounting. These actions rely on the
-// dynamic `this` supplied when wallet.ts installs them on the Pinia store.
-
-function customMethodOfInvoice(invoice: InvoiceHistory): string {
-  const method = basePaymentMethod(
-    String(invoice.type || invoice.method || "")
-  );
-  if (!isCustomPaymentMethod(method)) {
-    throw new Error(`not a custom payment method: ${method}`);
+function assertCustomMethod(method: unknown): string {
+  const base = basePaymentMethod(String(method || ""));
+  if (!isCustomPaymentMethod(base)) {
+    throw new Error(`not a custom payment method: ${base}`);
   }
-  return method;
+  return base;
 }
 
 async function persistMintQuote(
@@ -42,9 +39,7 @@ async function persistMintQuote(
   invoice.mintQuote = quote as any;
   const history = usePaymentHistoryStore();
   await history.upsertMintQuote(quote, method);
-  if (
-    history.paymentHistory.some((payment) => payment.quote === invoice.quote)
-  ) {
+  if (history.paymentHistory.some((p) => p.quote === invoice.quote)) {
     walletStore.syncPaymentHistoryCache?.();
   }
   if (walletStore.invoiceData.quote === invoice.quote) {
@@ -59,42 +54,37 @@ export async function requestMintCustom(
   mintWallet: Wallet
 ) {
   try {
-    if (!isCustomPaymentMethod(method)) {
-      throw new Error(`not a custom payment method: ${method}`);
-    }
+    assertCustomMethod(method);
     await mintWallet.loadMint();
-    const { supported: nut20supported } = mintWallet
-      .getMintInfo()
-      .isSupported(20);
-    // Lock the quote to a fresh key whenever the mint supports NUT-20.
-    // Some generic payment processors only accept locked quotes.
-    const privkey = nut20supported
-      ? bytesToHex(nobleSecp256k1.utils.randomPrivateKey())
+    // Lock the quote when NUT-20 is supported; some backends require it.
+    const secretKey = mintWallet.getMintInfo().isSupported(20).supported
+      ? createRandomSecretKey()
       : undefined;
-    const pubkey = nut20supported
-      ? bytesToHex(nobleSecp256k1.getPublicKey(privkey!, true))
+    const privkey = secretKey ? bytesToHex(secretKey) : undefined;
+    const pubkey = secretKey
+      ? bytesToHex(getPubKeyFromPrivKey(secretKey))
       : undefined;
-    const payload: Record<string, unknown> = {
+    const data = await mintWallet.createMintQuote(method, {
       amount,
       unit: mintWallet.unit,
       ...(pubkey ? { pubkey } : {}),
-    };
-    const data = await mintWallet.createMintQuote(method, payload);
+    });
 
     const storedMint = useMintsStore().mints.find(
       (m: any) => m.url === mintWallet.mint.mintUrl
     );
-    this.invoiceData.amount = amount;
-    this.invoiceData.request = data.request || "";
-    this.invoiceData.quote = data.quote;
-    this.invoiceData.date = currentDateStr();
-    this.invoiceData.status = "pending";
-    this.invoiceData.mint = mintWallet.mint.mintUrl;
-    this.invoiceData.unit = mintWallet.unit;
-    this.invoiceData.mintQuote = normalizeCashuQuoteAmounts(data);
-    this.invoiceData.privKey = privkey;
-    this.invoiceData.type = method;
-
+    Object.assign(this.invoiceData, {
+      amount,
+      request: data.request || "",
+      quote: data.quote,
+      date: currentDateStr(),
+      status: "pending",
+      mint: mintWallet.mint.mintUrl,
+      unit: mintWallet.unit,
+      mintQuote: normalizeCashuQuoteAmounts(data),
+      privKey: privkey,
+      type: method,
+    });
     await this.addPaymentHistory({
       ...this.invoiceData,
       label: paymentMethodDisplayName(
@@ -105,7 +95,6 @@ export async function requestMintCustom(
       ),
       type: method,
     });
-
     return data;
   } catch (error: any) {
     console.error(error);
@@ -123,47 +112,38 @@ export async function checkCustomAndMint(
   verbose = true,
   hideInvoiceDetailsOnMint = true
 ) {
-  const uIStore = useUiStore();
-  const proofsStore = useProofsStore();
+  const uiStore = useUiStore();
   const mintStore = useMintsStore();
   const invoice = this.invoiceHistory.find(
     (i: InvoiceHistory) => i.quote === quoteId
   );
   if (!invoice) throw new Error("quote not found");
-  const method = customMethodOfInvoice(invoice);
+  const method = assertCustomMethod(invoice.type || invoice.method);
 
   const mintWallet = await this.mintWallet(invoice.mint, invoice.unit);
   const mint = mintStore.mints.find((m: any) => m.url === invoice.mint);
   if (!mint) throw new Error("mint not found");
 
-  const transactionWorkerStore = useTransactionWorkerStore();
+  const worker = useTransactionWorkerStore();
   while (true) {
-    await transactionWorkerStore.waitForMintQuoteRelease(
-      invoice.mint,
-      invoice.quote
-    );
-    await uIStore.lockMutex("background");
-    if (
-      !transactionWorkerStore.mintQuoteIsClaimed(invoice.mint, invoice.quote)
-    ) {
-      break;
-    }
-    uIStore.unlockMutex();
+    await worker.waitForMintQuoteRelease(invoice.mint, invoice.quote);
+    await uiStore.lockMutex("background");
+    if (!worker.mintQuoteIsClaimed(invoice.mint, invoice.quote)) break;
+    uiStore.unlockMutex();
   }
   try {
     const updated = normalizeCashuQuoteAmounts(
       await mintWallet.checkMintQuote(method, quoteId)
     );
-
     await persistMintQuote(this, invoice, updated, method);
 
     if (String(updated.state).toUpperCase() === "ISSUED") {
       await this.setInvoicePaid(invoice.quote, { mintQuote: updated });
-      transactionWorkerStore.removeMintQuoteFromChecker(method, quoteId);
+      worker.removeMintQuoteFromChecker(method, quoteId);
       return;
     }
 
-    const delta = transactionWorkerStore.mintableAmount(method, updated);
+    const delta = worker.mintableAmount(method, updated);
     if (delta <= 0) {
       if (verbose) notify(this.t("wallet.notifications.invoice_still_pending"));
       throw new Error("no new funds to mint");
@@ -179,9 +159,8 @@ export async function checkCustomAndMint(
         }),
       verbose
     );
-    await proofsStore.addProofs(proofs);
+    await useProofsStore().addProofs(proofs);
 
-    // Refresh the quote so we can persist the post-mint state
     let normalizedMintQuote = {
       ...updated,
       amount_issued: updated.amount_paid,
@@ -196,16 +175,15 @@ export async function checkCustomAndMint(
     await persistMintQuote(this, invoice, normalizedMintQuote, method);
 
     if (invoice.status === "paid") {
-      // Additional payment on an already-settled quote: record it as a
-      // separate subpayment history entry (mirrors bolt12/onchain).
+      const now = currentDateStr();
       await this.addPaymentHistory({
         ...invoice,
         id: createSubpaymentHistoryQuote(),
         amount: delta,
         quote: invoice.quote,
         parentQuote: invoice.quote,
-        date: currentDateStr(),
-        paidDate: currentDateStr(),
+        date: now,
+        paidDate: now,
         status: "paid",
         mintQuote: normalizedMintQuote,
         label: `${paymentMethodDisplayName(
@@ -226,12 +204,11 @@ export async function checkCustomAndMint(
     if (hideInvoiceDetailsOnMint) {
       this.hideInvoiceDetailsAfterReceiveSuccess(invoice.quote);
     }
-
-    useUiStore().vibrate();
+    uiStore.vibrate();
     if (verbose) {
       notifySuccess(
         this.t("wallet.notifications.received", {
-          amount: uIStore.formatCurrency(delta, invoice.unit),
+          amount: uiStore.formatCurrency(delta, invoice.unit),
         })
       );
     }
@@ -239,13 +216,11 @@ export async function checkCustomAndMint(
   } catch (error: any) {
     if (verbose) {
       console.error(error);
-      if (error?.message !== "no new funds to mint") {
-        notifyApiError(error);
-      }
+      if (error?.message !== "no new funds to mint") notifyApiError(error);
     }
     throw error;
   } finally {
-    uIStore.unlockMutex();
+    uiStore.unlockMutex();
   }
 }
 
@@ -268,21 +243,16 @@ export async function meltQuoteCustomData(this: any) {
       throw new Error("no payment method provided.");
     }
     const inputAmount = this.payInvoiceData.input.amount;
-    if (!inputAmount || inputAmount <= 0) {
-      throw new Error("no amount provided");
-    }
+    if (!inputAmount || inputAmount <= 0) throw new Error("no amount provided");
     const amount = Math.floor(
       inputAmount * mintStore.activeUnitCurrencyMultiplyer
     );
-    // Free-form memo travels in the `request` field of the melt quote.
-    const memo = this.payInvoiceData.input.comment || "";
-    // cdk's custom melt quote request (unlike its mint quote request)
-    // requires the payment method repeated in the body, matching the URL.
+    // CDK's custom melt quote expects the method repeated in the request body.
     const data = await mintWallet.createMeltQuote(method, {
       method,
       unit: mintWallet.unit,
       amount,
-      request: memo,
+      request: this.payInvoiceData.input.comment || "",
     });
     mintStore.assertMintError(data);
     const quote = normalizeMeltQuote(data as any, amount);
@@ -296,35 +266,4 @@ export async function meltQuoteCustomData(this: any) {
   } finally {
     this.payInvoiceData.blocking = false;
   }
-}
-
-export async function meltInvoiceDataCustom(
-  this: any,
-  silent?: boolean,
-  mutexPriority: MutexPriority = "normal"
-) {
-  if (!this.payInvoiceData.invoice) throw new Error("no payment provided.");
-  const method = this.payInvoiceData.invoice.custom;
-  if (!isCustomPaymentMethod(method)) {
-    throw new Error("no payment method provided.");
-  }
-  const quote: AppMeltQuote = this.payInvoiceData.meltQuote.response;
-  if (!quote) throw new Error("no quote found.");
-  const mintStore = useMintsStore();
-  const mintWallet = await this.mintWallet(
-    mintStore.activeMintUrl,
-    mintStore.activeUnit,
-    true
-  );
-  return await this.meltGeneric(
-    mintStore.activeProofs,
-    quote,
-    mintWallet,
-    silent,
-    (id: string) => mintWallet.mint.checkMeltQuote(method, id),
-    method,
-    undefined,
-    false,
-    mutexPriority
-  );
 }

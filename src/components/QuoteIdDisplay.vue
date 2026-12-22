@@ -3,9 +3,9 @@
     class="quote-id-display cursor-pointer"
     role="button"
     tabindex="0"
-    @click="$emit('copy')"
-    @keydown.enter.prevent="$emit('copy')"
-    @keydown.space.prevent="$emit('copy')"
+    @click="onCopy"
+    @keydown.enter.prevent="onCopy"
+    @keydown.space.prevent="onCopy"
   >
     <div v-if="showQr" class="qr-container">
       <q-responsive :ratio="1" class="q-mx-none">
@@ -22,7 +22,7 @@
         class="quote-id-caption text-caption text-uppercase q-mb-xs text-grey-6"
       >
         <q-icon
-          :name="copied ? 'check' : 'content_copy'"
+          :name="isCopied ? 'check' : 'content_copy'"
           size="xs"
           class="q-mr-xs"
         />
@@ -40,6 +40,7 @@
 
 <script lang="ts">
 import { defineComponent } from "vue";
+import { copyToClipboard } from "quasar";
 import VueQrcode from "@chenfengyuan/vue-qrcode";
 
 export default defineComponent({
@@ -48,10 +49,40 @@ export default defineComponent({
   props: {
     quoteId: { type: String, required: true },
     label: { type: String, required: true },
-    copied: Boolean,
+    copied: { type: Boolean, default: undefined },
     showQr: Boolean,
   },
   emits: ["copy"],
+  data() {
+    return {
+      localCopied: false,
+      copyTimer: null as ReturnType<typeof setTimeout> | null,
+    };
+  },
+  computed: {
+    isCopied(): boolean {
+      return this.copied !== undefined ? this.copied : this.localCopied;
+    },
+  },
+  methods: {
+    async onCopy() {
+      this.$emit("copy");
+      if (this.copied !== undefined || !this.quoteId) return;
+      try {
+        await copyToClipboard(this.quoteId);
+        this.localCopied = true;
+        if (this.copyTimer) clearTimeout(this.copyTimer);
+        this.copyTimer = setTimeout(() => {
+          this.localCopied = false;
+        }, 3000);
+      } catch (error) {
+        console.error("Failed to copy to clipboard:", error);
+      }
+    },
+  },
+  beforeUnmount() {
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+  },
 });
 </script>
 
@@ -60,21 +91,17 @@ export default defineComponent({
   overflow-wrap: anywhere;
   word-break: break-all;
 }
-
 .qr-container {
   border-radius: 8px;
   overflow: hidden;
 }
-
 .quote-id-caption {
   letter-spacing: 0.08em;
 }
-
 .quote-id-value {
   font-family: monospace;
   font-size: 1.1em;
 }
-
 .quote-id-tail {
   font-size: 1.35em;
 }

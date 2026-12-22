@@ -52,9 +52,26 @@ describe("CreateInvoiceDialog", () => {
     expect(
       CreateInvoiceDialog.computed.canCreate.call({
         isCustom: true,
+        customMethod: "custom_method",
+        activeUnit: "tst",
         invoiceData: { amount },
         activeUnitCurrencyMultiplyer: 1,
-        customMethodAdvertisement: { min_amount: 10, max_amount: 20 },
+        activeMint: {
+          info: {
+            nuts: {
+              4: {
+                methods: [
+                  {
+                    method: "custom_method",
+                    unit: "tst",
+                    min_amount: 10,
+                    max_amount: 20,
+                  },
+                ],
+              },
+            },
+          },
+        },
       })
     ).toBe(expected);
   });

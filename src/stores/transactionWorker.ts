@@ -1,8 +1,13 @@
 import { defineStore } from "pinia";
 import { useLocalStorage } from "@vueuse/core";
-import { Amount, MintInfo, MintQuoteState } from "@cashu/cashu-ts";
-import * as nobleSecp256k1 from "@noble/secp256k1";
-import { bytesToHex } from "@noble/hashes/utils";
+import {
+  Amount,
+  MintInfo,
+  MintQuoteState,
+  getPubKeyFromPrivKey,
+} from "@cashu/cashu-ts";
+import { cashuAmountOrZero } from "src/js/cashu-amount";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { useWalletStore } from "src/stores/wallet";
 import { useSettingsStore } from "src/stores/settings";
 import {
@@ -109,11 +114,6 @@ function queueOrder(entry: InvoiceQuote) {
 
 function compareQueueEntries(left: InvoiceQuote, right: InvoiceQuote) {
   return queueOrder(left) - queueOrder(right);
-}
-
-function amountToNumber(value: any) {
-  if (value === undefined || value === null) return 0;
-  return Amount.from(value).toNumber();
 }
 
 export const useTransactionWorkerStore = defineStore("transactionWorker", {
@@ -296,6 +296,21 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         return this.customQuotes[method];
       }
       return this.quotes;
+    },
+
+    // Quote ids the worker may still check, so their quote rows must be kept.
+    queuedQuoteIds(): string[] {
+      return [
+        ...this.quotes.map((entry) => entry.quote),
+        ...this.bolt12Quotes.map((entry) => entry.quote),
+        ...this.onchainQuotes.map((entry) => entry.quote),
+        ...Object.values(this.customQuotes)
+          .flat()
+          .map((entry) => entry.quote),
+        ...this.outgoingPayments
+          .filter((entry) => entry.type === "invoice")
+          .map((entry) => entry.id),
+      ];
     },
 
     removeMintQuoteFromChecker(method: IncomingPaymentMethod, quote: string) {
@@ -911,7 +926,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
     mintableAmount(method: IncomingPaymentMethod, quote: Record<string, any>) {
       if (method === PaymentMethod.Bolt11) {
         return quote.state === MintQuoteState.PAID
-          ? amountToNumber(quote.amount)
+          ? cashuAmountOrZero(quote.amount)
           : 0;
       }
       if (
@@ -920,12 +935,13 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       ) {
         // Mint predates the NUT-04 accounting fields: fall back to state.
         return String(quote.state).toUpperCase() === "PAID"
-          ? amountToNumber(quote.amount)
+          ? cashuAmountOrZero(quote.amount)
           : 0;
       }
       return Math.max(
         0,
-        amountToNumber(quote.amount_paid) - amountToNumber(quote.amount_issued)
+        cashuAmountOrZero(quote.amount_paid) -
+          cashuAmountOrZero(quote.amount_issued)
       );
     },
 
@@ -1298,7 +1314,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
             {
               privKey,
               pubkey: bytesToHex(
-                nobleSecp256k1.getPublicKey(privKey, true)
+                getPubKeyFromPrivKey(hexToBytes(privKey))
               ).toLowerCase(),
             },
           ];

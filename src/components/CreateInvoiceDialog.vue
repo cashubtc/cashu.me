@@ -62,6 +62,7 @@
               dense
               size="lg"
               color="primary"
+              class="tap-target"
               @click="toggleUnit()"
               :label="activeUnitLabel"
             />
@@ -293,14 +294,11 @@ import {
   PaymentMethod,
   type PaymentMethodId,
   isCustomPaymentMethod,
-  paymentMethodLabel,
 } from "src/stores/walletTypes";
 import {
   mintPaymentMethodLimits,
   mintSupportsPaymentMethod,
-  advertisedPaymentMethod,
-  advertisedDisplayName,
-  type AdvertisedPaymentMethod,
+  paymentMethodDisplayName,
 } from "src/js/mint-payment-methods";
 import {
   onchainDepositAmountError,
@@ -381,13 +379,7 @@ export default defineComponent({
     },
     customMethodLabel(): string {
       if (!this.customMethod) return "";
-      const advertised = this.customMethodAdvertisement;
-      if (advertised) return advertisedDisplayName(advertised);
-      return paymentMethodLabel(this.customMethod);
-    },
-    customMethodAdvertisement(): AdvertisedPaymentMethod | null {
-      if (!this.isCustom || !this.activeMint) return null;
-      return advertisedPaymentMethod(
+      return paymentMethodDisplayName(
         this.activeMint,
         this.customMethod,
         "mint",
@@ -545,11 +537,18 @@ export default defineComponent({
       const amount = Number(this.invoiceData.amount);
       if (!(amount > 0)) return false;
       if (!this.isCustom) return true;
-      const advertised = this.customMethodAdvertisement;
-      const units = Math.floor(amount * this.activeUnitCurrencyMultiplyer);
+      const limits = mintPaymentMethodLimits(
+        this.activeMint,
+        this.customMethod,
+        "mint",
+        this.activeUnit as string
+      );
+      const units = BigInt(
+        Math.floor(amount * this.activeUnitCurrencyMultiplyer)
+      );
       return (
-        (advertised?.min_amount == null || units >= advertised.min_amount) &&
-        (advertised?.max_amount == null || units <= advertised.max_amount)
+        (limits?.minAmount == null || units >= limits.minAmount) &&
+        (limits?.maxAmount == null || units <= limits.maxAmount)
       );
     },
     createButtonLabel(): string {

@@ -49,6 +49,7 @@
               dense
               size="lg"
               color="primary"
+              class="tap-target"
               @click="toggleUnit()"
               :label="activeUnitLabel"
             />
@@ -322,9 +323,7 @@
                   data-testid="custom-melt-quote-id"
                   :quote-id="meltQuoteId"
                   :label="$t('PayInvoiceDialog.custom.quote_id_hint')"
-                  :copied="quoteIdCopied"
                   show-qr
-                  @copy="copyMeltQuoteId"
                 />
                 <div
                   v-if="showBottomMeltQuoteInformation"
@@ -809,7 +808,6 @@ import MeltQuoteInformation from "components/MeltQuoteInformation.vue";
 import NumericKeyboard from "components/NumericKeyboard.vue";
 import AmountInputComponent from "components/AmountInputComponent.vue";
 import ParseInputComponent from "components/ParseInputComponent.vue";
-import { copyToClipboard } from "quasar";
 import QuoteIdDisplay from "src/components/QuoteIdDisplay.vue";
 import {
   mintsSupportingPaymentMethod,
@@ -841,8 +839,6 @@ export default defineComponent({
       isPaid: false as boolean,
       waitingForWallet: false as boolean,
       autoCloseTimeout: null as ReturnType<typeof setTimeout> | null,
-      quoteIdCopied: false as boolean,
-      quoteIdCopyTimeout: null as ReturnType<typeof setTimeout> | null,
     };
   },
   watch: {
@@ -1257,11 +1253,6 @@ export default defineComponent({
         clearTimeout(this.autoCloseTimeout);
         this.autoCloseTimeout = null;
       }
-      if (this.quoteIdCopyTimeout) {
-        clearTimeout(this.quoteIdCopyTimeout);
-        this.quoteIdCopyTimeout = null;
-      }
-      this.quoteIdCopied = false;
       this.payInvoiceData.show = false;
       this.isPaying = false;
       this.isPaid = false;
@@ -1346,21 +1337,6 @@ export default defineComponent({
       if (!quote || option == null) return;
       quote.selected_fee_index = option.fee_index;
       quote.fee_reserve = option.fee_reserve;
-    },
-    copyMeltQuoteId: async function () {
-      if (!this.meltQuoteId) return;
-      try {
-        await copyToClipboard(this.meltQuoteId);
-        this.quoteIdCopied = true;
-        if (this.quoteIdCopyTimeout) {
-          clearTimeout(this.quoteIdCopyTimeout);
-        }
-        this.quoteIdCopyTimeout = setTimeout(() => {
-          this.quoteIdCopied = false;
-        }, 3000);
-      } catch (error) {
-        console.error("Failed to copy to clipboard:", error);
-      }
     },
   },
   created: function () {},

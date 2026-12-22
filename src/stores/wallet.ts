@@ -53,7 +53,6 @@ import {
   requestMintCustom,
   checkCustomAndMint,
   meltQuoteCustomData,
-  meltInvoiceDataCustom,
 } from "./walletCustom";
 import { mintOnPaidGeneric } from "./walletWebsocket";
 
@@ -85,13 +84,12 @@ import {
   decodePaymentRequest,
   ProofState,
   KeyChain,
-  type AmountLike,
-  type P2PKOptions,
   type CounterSource,
   createEphemeralCounterSource,
   StaleKeysetError,
   // ConsoleLogger,
 } from "@cashu/cashu-ts";
+import { cashuAmountOrZero } from "src/js/cashu-amount";
 // @ts-ignore
 import * as bolt11Decoder from "light-bolt11-decoder";
 import { bech32 } from "bech32";
@@ -102,11 +100,11 @@ import { date } from "quasar";
 // import { Buffer } from 'buffer';
 // window.Buffer = Buffer;
 import { generateMnemonic, mnemonicToSeedSync } from "@scure/bip39";
-import { wordlist } from "@scure/bip39/wordlists/english";
+import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { useSettingsStore } from "./settings";
 import { usePriceStore } from "./price";
 import { usePaymentHistoryStore } from "./paymentHistory";
-import { useI18n } from "vue-i18n";
+import { i18n } from "src/boot/i18n";
 import { decodeBolt12Offer } from "src/js/bolt12";
 import { ensurePaymentMethodMintActive } from "src/js/mint-payment-methods";
 import {
@@ -192,10 +190,6 @@ const tokenStore = useTokensStore();
 const proofsStore = useProofsStore();
 const RECEIVE_SUCCESS_HIDE_DELAY_MS = 5000;
 
-function amountToNumber(value: AmountLike | undefined): number {
-  if (value === undefined) return 0;
-  return Amount.from(value).toNumber();
-}
 function normalizeMintQuote(
   quote:
     | MintQuoteBolt11Response
@@ -207,12 +201,12 @@ function normalizeMintQuote(
   delete rest.amount;
   return {
     ...rest,
-    amount: amount === null ? null : amountToNumber(amount),
+    amount: amount === null ? null : cashuAmountOrZero(amount),
     amount_paid:
-      "amount_paid" in quote ? amountToNumber(quote.amount_paid) : undefined,
+      "amount_paid" in quote ? cashuAmountOrZero(quote.amount_paid) : undefined,
     amount_issued:
       "amount_issued" in quote
-        ? amountToNumber(quote.amount_issued)
+        ? cashuAmountOrZero(quote.amount_issued)
         : undefined,
   };
 }
@@ -230,9 +224,10 @@ function toProofs(proofs: WalletProof[]): Proof[] {
 
 export const useWalletStore = defineStore("wallet", {
   state: () => {
-    const { t } = useI18n();
     return {
-      t: t,
+      // Use the global i18n instance: useI18n() only works inside a component
+      // setup, and this store may first be created from another store's action.
+      t: i18n.global.t,
       mnemonic: useLocalStorage("cashu.mnemonic", ""),
       invoiceHistory: [] as InvoiceHistory[],
       paymentHistoryUnsubscribe: null as null | (() => void),
@@ -627,7 +622,7 @@ export const useWalletStore = defineStore("wallet", {
       const selectedWalletProofs = selectedProofs.map((p) => {
         return {
           ...p,
-          amount: amountToNumber(p.amount),
+          amount: cashuAmountOrZero(p.amount),
           reserved: false,
         } as WalletProof;
       });
@@ -654,26 +649,18 @@ export const useWalletStore = defineStore("wallet", {
         mintUrl ?? mints.activeMintUrl,
         unit ?? mints.activeUnit
       );
-      return amountToNumber(wallet.getFeesForProofs(proofs));
+      return cashuAmountOrZero(wallet.getFeesForProofs(proofs));
     },
     sendToLock: async function (
       proofs: WalletProof[],
       wallet: Wallet,
       amount: number,
-      receiverPubkey: string | P2PKOptions,
+      receiverPubkey: string,
       mutexPriority: MutexPriority = "normal"
     ) {
-      // Accept a bare pubkey (manual lock flow) or a full P2PKOptions so a
-      // NUT-18 payment request can reproduce its requested NUT-10 condition
-      // (P2PK or HTLC). Going through the `.asP2PK()` builder keeps the
-      // blinding keyset-aware (for upcoming cashu-ts v5).
       const uiStore = useUiStore();
       await uiStore.lockMutex(mutexPriority);
       try {
-        const p2pkOptions: P2PKOptions =
-          typeof receiverPubkey === "string"
-            ? { pubkey: receiverPubkey }
-            : receiverPubkey;
         const spendableProofs = this.spendableProofs(proofs, amount);
         const proofsToSend = this.coinSelect(
           spendableProofs,
@@ -686,7 +673,7 @@ export const useWalletStore = defineStore("wallet", {
             wallet.ops
               .send(amount, toProofs(proofsToSend))
               .keyset(wallet.keysetId)
-              .asP2PK(p2pkOptions)
+              .asLocked({ pubkey: receiverPubkey })
               .run()
           );
         const proofsStore = useProofsStore();
@@ -695,6 +682,69 @@ export const useWalletStore = defineStore("wallet", {
         // expect from the caller to store it in the history
         await proofsStore.addProofs(keepProofs);
         return { keepProofs, sendProofs };
+      } finally {
+        uiStore.unlockMutex();
+      }
+    },
+    sendToRequest: async function (
+      proofs: WalletProof[],
+      wallet: Wallet,
+      request: PaymentRequest,
+      amount?: number,
+      mutexPriority: MutexPriority = "normal"
+    ): Promise<{ keepProofs: ProofLike[]; sendProofs: ProofLike[] }> {
+      // cashu-ts applies the request's mint, unit, fee and lock terms (NUT-18).
+      // Pass `amount` only for amountless requests; the caller owns sendProofs.
+      const uiStore = useUiStore();
+      await uiStore.lockMutex(mutexPriority);
+      try {
+        const spendableProofs = toProofs(
+          this.spendableProofs(
+            proofs,
+            amount ?? cashuAmountOrZero(request.amount)
+          )
+        );
+        const proofsStore = useProofsStore();
+        // Hand over an exact match without a swap, as send() does. A lock always needs a swap.
+        if (!request.nut10) {
+          const exact = wallet.ops
+            .sendToRequest(request, spendableProofs, amount)
+            .offlineExactOnly();
+          let matched = new Set<string>();
+          try {
+            matched = new Set((await exact.run()).send.map((p) => p.secret));
+          } catch {
+            // exact-match search timed out; the swap will handle it
+          }
+          // Send our stored proofs, as the offline result drops their DLEQ.
+          const exactMatch = spendableProofs.filter((p) =>
+            matched.has(p.secret)
+          );
+          if (exactMatch.length > 0) {
+            await proofsStore.removeProofs(exactMatch);
+            return { keepProofs: [], sendProofs: exactMatch };
+          }
+        }
+        const { keep, send } = await this.retryOnceOnRecoverableError(
+          wallet.keysetId,
+          async () => {
+            const builder = wallet.ops
+              .sendToRequest(request, spendableProofs, amount)
+              .keyset(wallet.keysetId)
+              .proofsWeHave(spendableProofs);
+            // A locked request fixes its own send outputs.
+            return (request.nut10 ? builder : builder.asDeterministic()).run();
+          }
+        );
+        // keep mixes fresh proofs with un-selected passthrough proofs.
+        const spendableSecrets = new Set(spendableProofs.map((p) => p.secret));
+        const keptSecrets = new Set(keep.map((p) => p.secret));
+        const keepProofs = keep.filter((p) => !spendableSecrets.has(p.secret));
+        await proofsStore.addProofs(keepProofs);
+        await proofsStore.removeProofs(
+          spendableProofs.filter((p) => !keptSecrets.has(p.secret))
+        );
+        return { keepProofs, sendProofs: send };
       } finally {
         uiStore.unlockMutex();
       }
@@ -837,6 +887,7 @@ export const useWalletStore = defineStore("wallet", {
         throw new Error("mint not found");
       }
       await uIStore.lockMutex();
+      let outputAmount: number;
       try {
         // redeem
         const privkey = receiveStore.receiveData.p2pkPrivateKey;
@@ -860,46 +911,7 @@ export const useWalletStore = defineStore("wallet", {
 
         p2pkStore.setPrivateKeyUsed(privkey);
 
-        const outputAmount = proofsStore.sumProofs(proofs);
-
-        // if token is already in history, set to paid, else add to history
-        if (
-          tokenStore.historyTokens.find(
-            (t) =>
-              t.token === receiveStore.receiveData.tokensBase64 && t.amount > 0
-          )
-        ) {
-          tokenStore.setTokenPaid(receiveStore.receiveData.tokensBase64);
-        } else {
-          // if this is a self-sent token, we will find an outgoing token with the inverse amount
-          if (
-            tokenStore.historyTokens.find(
-              (t) =>
-                t.token === receiveStore.receiveData.tokensBase64 &&
-                t.amount < 0
-            )
-          ) {
-            tokenStore.setTokenPaid(receiveStore.receiveData.tokensBase64);
-          }
-          fee = inputAmount - outputAmount;
-          historyToken.fee = fee;
-          historyToken.amount = outputAmount;
-          tokenStore.addPaidToken(historyToken);
-        }
-        useUiStore().vibrate();
-        let message = this.t("wallet.notifications.received", {
-          amount: uIStore.formatCurrency(outputAmount, historyToken.unit),
-        });
-        if (fee > 0) {
-          message += this.t("wallet.notifications.fee", {
-            fee: uIStore.formatCurrency(fee, historyToken.unit),
-          });
-        }
-        notifySuccess(message);
-        if (wasReceiveDialogVisible) {
-          receiveStore.showReceiveTokens = false;
-          uIStore.closeDialogs();
-        }
+        outputAmount = proofsStore.sumProofs(proofs);
       } catch (error: any) {
         console.error(error);
         notifyApiError(error);
@@ -907,7 +919,71 @@ export const useWalletStore = defineStore("wallet", {
       } finally {
         uIStore.unlockMutex();
       }
-      // }
+
+      // The proofs are stored. The history writes below do not need the
+      // wallet mutex, and a failed write must not report the receive as
+      // failed, nor skip the other history write.
+      const receivedToken = historyToken.token;
+      const saveToHistory = async <T>(
+        write: () => Promise<T>
+      ): Promise<T | undefined> => {
+        try {
+          return await write();
+        } catch (error: any) {
+          notifyApiError(
+            error,
+            this.t("wallet.notifications.history_save_failed")
+          );
+          return undefined;
+        }
+      };
+      // if token is already in history, set to paid, else add to history
+      let recorded = false;
+      if (
+        tokenStore.historyTokens.find(
+          (t) => t.token === receivedToken && t.amount > 0
+        )
+      ) {
+        // false means there is no stored row to update (its first write
+        // failed), so a paid row is added below instead
+        recorded =
+          (await saveToHistory(() =>
+            tokenStore.setTokenPaid(receivedToken)
+          )) !== false;
+      }
+      if (!recorded) {
+        // if this is a self-sent token, we will find an outgoing token with the inverse amount
+        if (
+          tokenStore.historyTokens.find(
+            (t) => t.token === receivedToken && t.amount < 0
+          )
+        ) {
+          await saveToHistory(() => tokenStore.setTokenPaid(receivedToken));
+        }
+        fee = inputAmount - outputAmount;
+        historyToken.fee = fee;
+        historyToken.amount = outputAmount;
+        await saveToHistory(() => tokenStore.addPaidToken(historyToken));
+      }
+      useUiStore().vibrate();
+      let message = this.t("wallet.notifications.received", {
+        amount: uIStore.formatCurrency(outputAmount, historyToken.unit),
+      });
+      if (fee > 0) {
+        message += this.t("wallet.notifications.fee", {
+          fee: uIStore.formatCurrency(fee, historyToken.unit),
+        });
+      }
+      notifySuccess(message);
+      // Another token may have been opened meanwhile; only close the receive
+      // view if it still shows this one.
+      if (
+        wasReceiveDialogVisible &&
+        receiveStore.receiveData.tokensBase64 === receivedToken
+      ) {
+        receiveStore.showReceiveTokens = false;
+        uIStore.closeDialogs();
+      }
     },
 
     // Minting and melting
@@ -937,7 +1013,28 @@ export const useWalletStore = defineStore("wallet", {
       mutexPriority: MutexPriority = "normal"
     ) {
       if (this.payInvoiceData?.invoice?.custom) {
-        return await meltInvoiceDataCustom.call(this, silent, mutexPriority);
+        const method = this.payInvoiceData.invoice.custom;
+        const quote = this.payInvoiceData.meltQuote.response;
+        if (!isCustomPaymentMethod(method) || !quote) {
+          throw new Error("no quote found.");
+        }
+        const mintStore = useMintsStore();
+        const mintWallet = await this.mintWallet(
+          mintStore.activeMintUrl,
+          mintStore.activeUnit,
+          true
+        );
+        return await this.meltGeneric(
+          mintStore.activeProofs,
+          quote,
+          mintWallet,
+          silent,
+          (id: string) => mintWallet.mint.checkMeltQuote(method, id),
+          method,
+          undefined,
+          false,
+          mutexPriority
+        );
       } else if (
         this.payInvoiceData?.invoice &&
         (this.payInvoiceData.invoice as any).onchain
@@ -1006,12 +1103,21 @@ export const useWalletStore = defineStore("wallet", {
             throw new Error("could not serialize proofs.");
           }
           if (update_history) {
-            tokenStore.addPaidToken({
-              amount: -proofsStore.sumProofs(spentProofs),
-              token: serializedProofs,
-              unit: wallet.unit,
-              mint: wallet.mint.mintUrl,
-            });
+            // The spent proofs are already removed: a failed history write
+            // must not abort the check (or a caller's remaining batches).
+            try {
+              await tokenStore.addPaidToken({
+                amount: -proofsStore.sumProofs(spentProofs),
+                token: serializedProofs,
+                unit: wallet.unit,
+                mint: wallet.mint.mintUrl,
+              });
+            } catch (error: any) {
+              notifyApiError(
+                error,
+                this.t("wallet.notifications.history_save_failed")
+              );
+            }
           }
         }
         // return spent proofs
@@ -1035,24 +1141,47 @@ export const useWalletStore = defineStore("wallet", {
       const tokenStore = useTokensStore();
       const proofsStore = useProofsStore();
 
-      const tokenJson = await token.decodeFull(historyToken.token);
-      if (tokenJson == undefined) {
-        throw new Error("no tokens provided.");
-      }
-      const proofs = token.getProofs(tokenJson);
-      const mintWallet = await this.mintWallet(
-        historyToken.mint,
-        historyToken.unit
-      );
+      let proofs: WalletProof[];
+      let mintWallet: Wallet;
+      try {
+        const tokenJson = await token.decodeFull(historyToken.token);
+        if (tokenJson == undefined) {
+          throw new Error("no tokens provided.");
+        }
+        proofs = token.getProofs(tokenJson);
+        mintWallet = await this.mintWallet(
+          historyToken.mint,
+          historyToken.unit
+        );
 
-      const mint = mintStore.mints.find((m) => m.url === historyToken.mint);
-      if (!mint) {
-        throw new Error("mint not found");
+        const mint = mintStore.mints.find((m) => m.url === historyToken.mint);
+        if (!mint) {
+          throw new Error("mint not found");
+        }
+      } catch (error: any) {
+        // checkProofsSpendable reports its own errors; report these here
+        if (verbose) notifyApiError(error);
+        throw error;
       }
       const spentProofs = await this.checkProofsSpendable(proofs, mintWallet);
+      // Report a failed history write here (checks the user started are
+      // verbose), then rethrow so the transaction worker retries the token.
+      const saveToHistory = async (write: () => Promise<unknown>) => {
+        try {
+          await write();
+        } catch (error: any) {
+          if (verbose) {
+            notifyApiError(
+              error,
+              this.t("wallet.notifications.history_save_failed")
+            );
+          }
+          throw error;
+        }
+      };
       if (spentProofs != undefined && spentProofs.length == proofs.length) {
         // all proofs are spent, set token to paid
-        tokenStore.setTokenPaid(historyToken.token);
+        await saveToHistory(() => tokenStore.setTokenPaid(historyToken.token));
       } else if (
         spentProofs != undefined &&
         spentProofs.length &&
@@ -1069,24 +1198,15 @@ export const useWalletStore = defineStore("wallet", {
           proofsStore.serializeProofs(unspentProofs);
 
         if (serializedSpentProofs && serializedUnspentProofs) {
-          const historyToken2 = tokenStore.editHistoryToken(
-            historyToken.token,
-            {
-              newAmount: spentAmount,
-              newStatus: "paid",
-              newToken: serializedSpentProofs,
-            }
+          // mark the spent part as paid and add the unspent proofs back to the
+          // history as a pending entry, in one write
+          await saveToHistory(() =>
+            tokenStore.splitHistoryToken(
+              historyToken.token,
+              { amount: spentAmount, token: serializedSpentProofs },
+              { amount: unspentAmount, token: serializedUnspentProofs }
+            )
           );
-          // add all unspent proofs back to the history
-          // QUICK: we use the historyToken object here because we don't know if the transaction is incoming or outgoing (we don't know the sign of the amount)
-          if (historyToken2) {
-            tokenStore.addPendingToken({
-              amount: unspentAmount * Math.sign(historyToken2.amount),
-              token: serializedUnspentProofs,
-              unit: historyToken2.unit,
-              mint: historyToken2.mint,
-            });
-          }
         }
       }
       if (spentProofs != undefined && spentProofs.length) {
@@ -1260,6 +1380,14 @@ export const useWalletStore = defineStore("wallet", {
                   sendTokensStore.showSendTokens = false;
                   cleanup();
                 }
+              } catch (error) {
+                // No further update will arrive for a spent proof, so release
+                // the subscription; the transaction worker keeps checking.
+                cleanup();
+                console.error(
+                  "Could not check sent token after proof state update. The transaction worker remains active.",
+                  error
+                );
               } finally {
                 proofCheckInProgress = false;
               }

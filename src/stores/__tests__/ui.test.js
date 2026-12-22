@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
+import { useMintsStore } from "src/stores/mints";
 import { useUiStore } from "src/stores/ui";
 
 describe("ui store", () => {
   it("distinguishes custom, ISO, and cent-based units", () => {
     const ui = useUiStore();
+    const mints = useMintsStore();
     const gbp = new Intl.NumberFormat(navigator.language, {
       style: "currency",
       currency: "gbp",
     }).format(12.5);
 
+    mints.activeUnit = "tst";
+    expect(mints.activeUnitCurrencyMultiplyer).toBe(1);
     expect(ui.formatCurrency(25, "tst")).toBe("25 TST");
     expect(ui.formatCurrency(12.5, "gbp")).toBe(gbp);
     expect(ui.formatCurrency(1234, "usd")).toContain("12.34");

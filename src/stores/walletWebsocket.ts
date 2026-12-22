@@ -70,35 +70,18 @@ const mintOnPaidConfigs: Record<string, MintOnPaidConfig> = {
   },
 };
 
-// Custom methods share one config shape: NUT-17 command `{method}_mint_quote`
-// and reusable (amount_paid accounting) semantics, mirroring bolt12.
 function getMintOnPaidConfig(method: IncomingMintMethod): MintOnPaidConfig {
-  const config = Object.prototype.hasOwnProperty.call(mintOnPaidConfigs, method)
-    ? mintOnPaidConfigs[method]
-    : undefined;
-  return (
-    config || {
-      command: `${method}_mint_quote`,
-      oneShot: false,
-      addToChecker: (quoteId: string) =>
-        useTransactionWorkerStore().addSingleMintQuoteToChecker(
-          method,
-          quoteId
-        ),
-      onPaid: (
-        walletStore: any,
-        quoteId,
-        _invoice,
-        verbose,
-        hideInvoiceDetailsOnMint
-      ) =>
-        walletStore.checkCustomAndMint(
-          quoteId,
-          verbose,
-          hideInvoiceDetailsOnMint
-        ),
-    }
-  );
+  if (Object.prototype.hasOwnProperty.call(mintOnPaidConfigs, method)) {
+    return mintOnPaidConfigs[method];
+  }
+  return {
+    command: `${method}_mint_quote`,
+    oneShot: false,
+    addToChecker: (quoteId) =>
+      useTransactionWorkerStore().addSingleMintQuoteToChecker(method, quoteId),
+    onPaid: (walletStore, quoteId, _invoice, verbose, hide) =>
+      walletStore.checkCustomAndMint(quoteId, verbose, hide),
+  };
 }
 
 const activeMintQuoteSubscriptions = new Map<string, () => void>();

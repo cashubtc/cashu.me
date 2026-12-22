@@ -73,6 +73,8 @@ export default {
       payment_pending_refresh: "Payment pending. Refresh invoice manually.",
       sent: "Sent {amount}",
       token_still_pending: "Token still pending",
+      history_save_failed: "Could not save to history",
+      history_delete_failed: "Could not delete from history",
       received_lightning: "Received {amount} via Lightning",
       lightning_payment_failed: "Lightning payment failed",
       failed_to_decode_invoice: "Failed to decode invoice",
@@ -988,6 +990,12 @@ export default {
       percentage: "{ percentage }%",
       keep_scanning_text: " - Keep scanning",
     },
+    errors: {
+      camera_permission:
+        "Camera access was denied. Allow camera access in your browser or device settings to scan QR codes.",
+      camera_not_found: "No camera found on this device.",
+      camera_unavailable: "Could not start the camera.",
+    },
     actions: {
       paste: {
         label: "@:global.actions.paste.label",
@@ -1107,6 +1115,12 @@ export default {
       serialization_failed: "Could not prepare ecash token.",
       mint_not_allowed_by_request:
         "The selected mint is not accepted by this payment request.",
+      unit_not_matching_request: "This payment request must be paid in {unit}.",
+      mint_lacks_request_methods:
+        "The selected mint does not support the payment methods this request needs.",
+    },
+    payment_request: {
+      method_fee: "Plus a {fee} fee to pay from this mint",
     },
   },
   SendPaymentRequest: {
@@ -1281,11 +1295,27 @@ export default {
       use_active_mint: {
         label: "Any mint",
       },
+      delete: {
+        label: "Delete",
+      },
+      cancel: {
+        label: "@:global.actions.cancel.label",
+      },
     },
     inputs: {
       amount: {
         placeholder: "Enter amount",
       },
+      description: {
+        placeholder: "Add a description",
+      },
+      lock: {
+        label: "Lock to my key",
+      },
+    },
+    delete_dialog: {
+      title: "Delete request",
+      text: "Remove this request from the list? Payments already received stay in your history, and later payments to it will still arrive.",
     },
   },
   NumericKeyboard: {

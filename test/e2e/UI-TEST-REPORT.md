@@ -58,6 +58,9 @@ and reports the defects; it does not silently change wallet behavior.
 
 ### UI-001 — Removing an inactive mint changes the selected mint
 
+- Fixed: replacement selection now runs only when removing the active mint.
+  The regression asserts selection, currency, balance and reload persistence.
+
 - Severity: medium.
 - Reproduce: add three mints; select the third; remove the second.
 - Expected: the third remains selected.
@@ -103,21 +106,12 @@ and reports the defects; it does not silently change wallet behavior.
   keys without first validating the backup structure.
 - Regression: `rejects a structurally invalid backup before writing wallet state`.
 
-### UI-006 — Seed restoration errors but reports success
-
-- Severity: high; the recovery flow does not recover the test wallet's funds.
-- Reproduce: mint 64 sats, copy its seed, and restore that seed against the same
-  mint from a fresh browser wallet using Restore Selected Mints.
-- Expected: recover 64 spendable sats.
-- Actual: an error notification says `Must be called at the top of a setup
-function`, followed by `Successfully restored 1 mint(s)`. The balance remains
-  zero. The trace contains no request to the mint's restore endpoint.
-- Cause to investigate: store initialization during restoration. Separately,
-  `restoreMint` catches errors without propagating them, so `restoreSelectedMints`
-  can incorrectly report success.
-- Regression: `reveals and copies a seed and restores spendable funds in a fresh wallet`.
-
 ### UI-007 — QR decoding still depends on a public CDN
+
+- Fixed: a build-managed worker configures its own bundled ZXing WASM URL. Camera
+  tests use the actual same-origin decoder without a CDN response fixture.
+- Validation: development and production SPA camera flows pass. A standalone PWA
+  check decodes a real QR image offline using the precached worker and WASM.
 
 - Severity: medium; scanning cannot initialize when the CDN is unreachable.
 - Reproduce: provide a valid QR camera frame while public network access is
@@ -125,8 +119,8 @@ function`, followed by `Successfully restored 1 mint(s)`. The balance remains
 - Expected: use the bundled decoder configured in `QrcodeReader.vue`.
 - Actual: the scanner requests `zxing_reader.wasm` from `fastly.jsdelivr.net`;
   initialization fails and the scanner stays open without decoding.
-- The separate successful-path test serves the installed WASM through a route
-  fixture, so decoder/parser coverage remains independent of CDN availability.
+- The original successful-path test used a CDN response fixture. Both camera tests
+  now decode with the bundled worker/WASM, including reopening the scanner.
 - Regression: `scans a QR code without fetching decoder code from a public CDN`.
 
 ### UI-008 — Reimporting a backup throws an unhandled duplicate-proof error
@@ -142,30 +136,6 @@ function`, followed by `Successfully restored 1 mint(s)`. The balance remains
   existing proof secrets. The asynchronous rejection is not handled by the file
   reader's synchronous `try/catch`.
 - Regression: `reimporting the same backup preserves funds without an unhandled error`.
-
-### UI-009 — Enabling a Lightning address fails after direct settings navigation
-
-- Severity: medium.
-- Reproduce: open `/settings/lightning-address` directly in an initialized
-  wallet, then enable the Lightning address.
-- Expected: display the address and initialize the service settings.
-- Actual: the address stays blank; initialization raises `Must be called at the
-top of a setup function` before any service request.
-- Evidence: `useWalletStore` initializes `useI18n` outside a component setup when
-  the store is first reached through this route's toggle handler. Navigating
-  from the home screen through Settings initializes the store earlier.
-- Regression: `opens Lightning address settings directly and enables the address`.
-
-### UI-010 — A fresh wallet raises errors before onboarding
-
-- Severity: low; onboarding still becomes available.
-- Reproduce: navigate to `/` in a fresh browser context with no wallet seed.
-- Expected: reach onboarding without unhandled initialization errors.
-- Actual: the page raises `Invalid mnemonic` and an error reading `slice` from
-  an undefined value while initializing the Nostr wallet key.
-- Evidence: traces point to `walletSeedGenerateKeyPair` and
-  `subscribeToNip17DirectMessages` before a seed has been created.
-- Regression: `opening a fresh wallet reaches onboarding without unhandled initialization errors`.
 
 ### UI-011 — Clipboard permission errors are unhandled
 
