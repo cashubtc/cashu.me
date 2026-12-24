@@ -21,6 +21,7 @@ import { useProofsStore } from "src/stores/proofs";
 import { useUiStore } from "src/stores/ui";
 import { currentDateStr } from "src/js/utils";
 import { createSubpaymentHistoryQuote } from "src/js/invoice-history";
+import { sameQuote, toQuoteRef, type QuoteRef } from "src/js/quote-ref";
 
 type IncomingPaymentMethod =
   | PaymentMethod.Bolt11
@@ -29,6 +30,7 @@ type IncomingPaymentMethod =
 
 interface InvoiceQuote {
   quote: string;
+  mint?: string; // not in entries queued by older versions
   addedAt: number;
   lastChecked: number;
   checkCount: number;
@@ -44,6 +46,7 @@ interface MintCooldown {
 
 interface OutgoingPaymentCheck {
   id: string;
+  mint?: string; // of an invoice, unless queued by an older version
   type: "invoice" | "token";
   addedAt: number;
   lastChecked: number;
@@ -94,6 +97,11 @@ class MalformedBatchQuoteResponseError extends Error {
     super(message);
     this.name = "MalformedBatchQuoteResponseError";
   }
+}
+
+/** For a token, `id` is the token itself. */
+function outgoingQuote({ id, mint }: OutgoingPaymentCheck) {
+  return { quote: id, mint };
 }
 
 const mintQuoteClaimWaiters = new Map<string, Set<() => void>>();
@@ -194,7 +202,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       this.transactionWorkerRunning = false;
     },
 
-    addInvoiceToChecker(quote: string, forceStart = false) {
+    addInvoiceToChecker(quote: QuoteRef, forceStart = false) {
       this.addMintQuoteToChecker(
         PaymentMethod.Bolt11,
         quote,
@@ -203,19 +211,20 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       );
     },
 
-    addBatchInvoiceToChecker(quote: string, forceStart = false) {
+    addBatchInvoiceToChecker(quote: QuoteRef, forceStart = false) {
       this.addMintQuoteToChecker(PaymentMethod.Bolt11, quote, forceStart, true);
     },
 
     addMintQuoteToChecker(
       method: IncomingPaymentMethod,
-      quote: string,
+      ref: QuoteRef,
       forceStart: boolean,
       usesBatchPath: boolean
     ) {
+      const { quote, mint } = toQuoteRef(ref);
       if (!quote) return;
       const queue = this.mintQuoteQueue(method);
-      const existing = queue.find((entry) => entry.quote === quote);
+      const existing = queue.find((entry) => sameQuote(entry, ref));
       if (existing) {
         if (usesBatchPath) {
           existing.usesBatchPath = true;
@@ -233,12 +242,13 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           const oldest = singleEntries.reduce((left, right) =>
             left.addedAt <= right.addedAt ? left : right
           );
-          this.removeMintQuoteFromChecker(method, oldest.quote);
+          this.removeMintQuoteFromChecker(method, oldest);
         }
       }
 
       queue.push({
         quote,
+        ...(mint ? { mint } : {}),
         addedAt: Date.now(),
         lastChecked: 0,
         checkCount: 0,
@@ -247,11 +257,11 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       this.startTransactionWorker(forceStart);
     },
 
-    removeInvoiceFromChecker(quote: string) {
+    removeInvoiceFromChecker(quote: QuoteRef) {
       this.removeMintQuoteFromChecker(PaymentMethod.Bolt11, quote);
     },
 
-    addBolt12OfferToChecker(quote: string, forceStart = false) {
+    addBolt12OfferToChecker(quote: QuoteRef, forceStart = false) {
       this.addMintQuoteToChecker(
         PaymentMethod.Bolt12,
         quote,
@@ -260,11 +270,11 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       );
     },
 
-    removeBolt12OfferFromChecker(quote: string) {
+    removeBolt12OfferFromChecker(quote: QuoteRef) {
       this.removeMintQuoteFromChecker(PaymentMethod.Bolt12, quote);
     },
 
-    addOnchainQuoteToChecker(quote: string, forceStart = false) {
+    addOnchainQuoteToChecker(quote: QuoteRef, forceStart = false) {
       this.addMintQuoteToChecker(
         PaymentMethod.Onchain,
         quote,
@@ -273,7 +283,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       );
     },
 
-    removeOnchainQuoteFromChecker(quote: string) {
+    removeOnchainQuoteFromChecker(quote: QuoteRef) {
       this.removeMintQuoteFromChecker(PaymentMethod.Onchain, quote);
     },
 
@@ -295,15 +305,15 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       ];
     },
 
-    removeMintQuoteFromChecker(method: IncomingPaymentMethod, quote: string) {
+    removeMintQuoteFromChecker(method: IncomingPaymentMethod, quote: QuoteRef) {
       const queue = this.mintQuoteQueue(method);
-      const index = queue.findIndex((entry) => entry.quote === quote);
+      const index = queue.findIndex((entry) => sameQuote(entry, quote));
       if (index !== -1) queue.splice(index, 1);
     },
 
     addBatchMintQuoteToChecker(
       method: IncomingPaymentMethod,
-      quote: string,
+      quote: QuoteRef,
       forceStart = false
     ) {
       this.addMintQuoteToChecker(method, quote, forceStart, true);
@@ -311,7 +321,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
 
     addSingleMintQuoteToChecker(
       method: IncomingPaymentMethod,
-      quote: string,
+      quote: QuoteRef,
       forceStart = false
     ) {
       this.addMintQuoteToChecker(method, quote, forceStart, false);
@@ -350,12 +360,14 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       return this.batchSizeLimit(mint);
     },
 
-    addOutgoingInvoiceToChecker(quote: string, forceStart = false) {
-      this.addOutgoingPaymentToChecker("invoice", quote, forceStart);
+    addOutgoingInvoiceToChecker(quote: QuoteRef, forceStart = false) {
+      const { quote: id, mint } = toQuoteRef(quote);
+      this.addOutgoingPaymentToChecker("invoice", id, forceStart, mint);
     },
 
-    removeOutgoingInvoiceFromChecker(quote: string) {
-      this.removeOutgoingPaymentFromChecker("invoice", quote);
+    removeOutgoingInvoiceFromChecker(quote: QuoteRef) {
+      const { quote: id, mint } = toQuoteRef(quote);
+      this.removeOutgoingPaymentFromChecker("invoice", id, mint);
     },
 
     addOutgoingTokenToChecker(token: string, forceStart = false) {
@@ -369,11 +381,14 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
     addOutgoingPaymentToChecker(
       type: "invoice" | "token",
       id: string,
-      forceStart = false
+      forceStart = false,
+      mint?: string
     ) {
       if (!id) return;
       const exists = this.outgoingPayments.some(
-        (entry) => entry.type === type && entry.id === id
+        (entry) =>
+          entry.type === type &&
+          sameQuote(outgoingQuote(entry), { quote: id, mint })
       );
       if (!exists) {
         if (this.outgoingPayments.length >= this.maxLength) {
@@ -381,6 +396,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         }
         this.outgoingPayments.push({
           id,
+          ...(mint ? { mint } : {}),
           type,
           addedAt: Date.now(),
           lastChecked: 0,
@@ -390,9 +406,15 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       this.startTransactionWorker(forceStart);
     },
 
-    removeOutgoingPaymentFromChecker(type: "invoice" | "token", id: string) {
+    removeOutgoingPaymentFromChecker(
+      type: "invoice" | "token",
+      id: string,
+      mint?: string
+    ) {
       const index = this.outgoingPayments.findIndex(
-        (entry) => entry.type === type && entry.id === id
+        (entry) =>
+          entry.type === type &&
+          sameQuote(outgoingQuote(entry), { quote: id, mint })
       );
       if (index !== -1) this.outgoingPayments.splice(index, 1);
     },
@@ -461,18 +483,14 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
 
       this.quotes = this.quotes.filter((entry) => {
         if (now - entry.addedAt >= this.maxAge) return false;
-        const invoice = invoices.find(
-          (item: any) => item.quote === entry.quote
-        );
+        const invoice = invoices.find((item: any) => sameQuote(item, entry));
         const isBolt11 =
           invoice?.type === undefined || invoice?.type === PaymentMethod.Bolt11;
         return isBolt11 && this.shouldCheckInvoice(invoice);
       });
       this.bolt12Quotes = this.bolt12Quotes.filter((entry) => {
         if (now - entry.addedAt >= this.maxAge) return false;
-        const invoice = invoices.find(
-          (item: any) => item.quote === entry.quote
-        );
+        const invoice = invoices.find((item: any) => sameQuote(item, entry));
         return (
           invoice?.type === PaymentMethod.Bolt12 &&
           this.shouldCheckInvoice(invoice)
@@ -480,9 +498,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       });
       this.onchainQuotes = this.onchainQuotes.filter((entry) => {
         if (now - entry.addedAt >= this.maxAge) return false;
-        const invoice = invoices.find(
-          (item: any) => item.quote === entry.quote
-        );
+        const invoice = invoices.find((item: any) => sameQuote(item, entry));
         return (
           invoice?.type === PaymentMethod.Onchain &&
           this.shouldCheckInvoice(invoice)
@@ -492,7 +508,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         if (now - entry.addedAt >= this.maxAge) return false;
         if (entry.type === "invoice") {
           return this.shouldCheckOutgoingInvoice(
-            invoices.find((item: any) => item.quote === entry.id)
+            invoices.find((item: any) => sameQuote(item, outgoingQuote(entry)))
           );
         }
         return this.shouldCheckOutgoingToken(
@@ -511,8 +527,8 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           ...this.bolt12Quotes,
           ...this.onchainQuotes,
         ]) {
-          const mintUrl = invoices.find(
-            (invoice: any) => invoice.quote === entry.quote
+          const mintUrl = invoices.find((invoice: any) =>
+            sameQuote(invoice, entry)
           )?.mint;
           if (mintUrl) mintUrls.add(mintUrl);
         }
@@ -523,8 +539,9 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         for (const entry of this.outgoingPayments) {
           const mintUrl =
             entry.type === "invoice"
-              ? invoices.find((invoice: any) => invoice.quote === entry.id)
-                  ?.mint
+              ? invoices.find((invoice: any) =>
+                  sameQuote(invoice, outgoingQuote(entry))
+                )?.mint
               : tokens.find((token) => token.token === entry.id)?.mint;
           if (mintUrl) mintUrls.add(mintUrl);
         }
@@ -677,8 +694,8 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           const dueEntries = queue
             .map((queueEntry) => ({
               queueEntry,
-              invoice: invoices.find(
-                (invoice: any) => invoice.quote === queueEntry.quote
+              invoice: invoices.find((invoice: any) =>
+                sameQuote(invoice, queueEntry)
               ),
             }))
             .filter(
@@ -751,8 +768,8 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         for (const entry of this.outgoingPayments) {
           if (!this.isDue(entry, now)) continue;
           if (entry.type === "invoice") {
-            const invoice = invoices.find(
-              (item: any) => item.quote === entry.id
+            const invoice = invoices.find((item: any) =>
+              sameQuote(item, outgoingQuote(entry))
             );
             if (invoice?.mint !== mintUrl) continue;
             candidates.push({
@@ -786,18 +803,15 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           return;
         case "incoming-single":
           if (job.method === PaymentMethod.Bolt11) {
-            await walletStore.checkInvoiceBolt11(
-              job.entry.queueEntry.quote,
-              false
-            );
-            this.removeInvoiceFromChecker(job.entry.queueEntry.quote);
+            await walletStore.checkInvoiceBolt11(job.entry.invoice, false);
+            this.removeInvoiceFromChecker(job.entry.invoice);
           } else {
             await this.runReusableMintJob(job, walletStore, now);
           }
           return;
         case "outgoing-invoice":
-          await walletStore.checkOutgoingInvoice(job.entry.id, false);
-          this.removeOutgoingInvoiceFromChecker(job.entry.id);
+          await walletStore.checkOutgoingInvoice(job.invoice, false);
+          this.removeOutgoingInvoiceFromChecker(job.invoice);
           return;
         case "outgoing-token": {
           const spent = await walletStore.checkTokenSpendable(
@@ -845,15 +859,9 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       }
 
       if (job.method === PaymentMethod.Bolt12) {
-        await walletStore.checkOfferAndMintBolt12(
-          job.entry.queueEntry.quote,
-          false
-        );
+        await walletStore.checkOfferAndMintBolt12(job.entry.invoice, false);
       } else {
-        await walletStore.checkOnchainAndMint(
-          job.entry.queueEntry.quote,
-          false
-        );
+        await walletStore.checkOnchainAndMint(job.entry.invoice, false);
       }
       job.entry.queueEntry.lastChecked = now;
       job.entry.queueEntry.checkCount = 0;
@@ -892,10 +900,18 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       method: IncomingPaymentMethod,
       walletStore: any
     ) {
-      const normalizedQuote = normalizeMintQuote(quote, method);
+      const { mint } = entry.invoice;
+      const normalizedQuote = normalizeMintQuote(quote, method, mint);
       entry.invoice.mintQuote = normalizedQuote;
-      await usePaymentHistoryStore().upsertMintQuote(normalizedQuote, method);
-      if (walletStore.invoiceData?.quote === entry.invoice.quote) {
+      await usePaymentHistoryStore().upsertMintQuote(
+        normalizedQuote,
+        method,
+        mint
+      );
+      if (
+        walletStore.invoiceData &&
+        sameQuote(walletStore.invoiceData, entry.invoice)
+      ) {
         walletStore.invoiceData.mintQuote = normalizedQuote;
       }
       return normalizedQuote;
@@ -931,10 +947,10 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           job.method === PaymentMethod.Bolt11 &&
           response.state === MintQuoteState.ISSUED
         ) {
-          await walletStore.setInvoicePaid(entry.queueEntry.quote, {
+          await walletStore.setInvoicePaid(entry.invoice, {
             mintQuote: response,
           });
-          this.removeInvoiceFromChecker(entry.queueEntry.quote);
+          this.removeInvoiceFromChecker(entry.invoice);
           continue;
         }
 
@@ -1054,10 +1070,10 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         walletStore.syncPaymentHistoryCache?.();
 
         for (const entry of issuedEntries) {
-          await walletStore.setInvoicePaid(entry.queueEntry.quote, {
+          await walletStore.setInvoicePaid(entry.invoice, {
             mintQuote: entry.mintQuote,
           });
-          this.removeInvoiceFromChecker(entry.queueEntry.quote);
+          this.removeInvoiceFromChecker(entry.invoice);
         }
         for (const entry of notMintableEntries) {
           this.markEntryAttempt(entry.queueEntry, now);
@@ -1067,10 +1083,10 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         }
         if (method === PaymentMethod.Bolt11) {
           for (const entry of entriesToMint) {
-            await walletStore.setInvoicePaid(entry.queueEntry.quote, {
+            await walletStore.setInvoicePaid(entry.invoice, {
               mintQuote: entry.mintQuote,
             });
-            this.removeInvoiceFromChecker(entry.queueEntry.quote);
+            this.removeInvoiceFromChecker(entry.invoice);
           }
         } else if (entriesToMint.length > 0) {
           await this.finalizeReusableBatchMint(
@@ -1148,7 +1164,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
             type: subpaymentType,
           });
         } else {
-          await walletStore.setInvoicePaid(entry.invoice.quote, {
+          await walletStore.setInvoicePaid(entry.invoice, {
             amount: entry.mintAmount,
             mintQuote: quote,
           });
@@ -1456,9 +1472,9 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         supportsBatch && this.isMintQuoteBatchEligible(invoice);
       if (usesBatchPath) {
         this.clearMintCooldown(invoice.mint);
-        this.addBatchMintQuoteToChecker(method, invoice.quote, forceStart);
+        this.addBatchMintQuoteToChecker(method, invoice, forceStart);
       } else {
-        this.addSingleMintQuoteToChecker(method, invoice.quote, forceStart);
+        this.addSingleMintQuoteToChecker(method, invoice, forceStart);
       }
       return { method, supportsBatch, usesBatchPath };
     },
@@ -1466,7 +1482,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
     startMintQuoteWebsocket(
       walletStore: any,
       method: IncomingPaymentMethod,
-      quote: string
+      quote: QuoteRef
     ) {
       if (method === PaymentMethod.Bolt12) {
         return walletStore.mintOnPaidBolt12(quote, false, false);
@@ -1516,7 +1532,7 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
             void this.startMintQuoteWebsocket(
               walletStore,
               method,
-              invoice.quote
+              invoice
             ).catch(() => {});
           }
         } catch {
@@ -1534,17 +1550,24 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           .map((invoice: any) => ({
             type: "invoice" as const,
             id: invoice.quote,
+            mint: invoice.mint,
           })),
         ...tokenStore.historyTokens
           .filter((historyToken) => this.shouldCheckOutgoingToken(historyToken))
           .map((historyToken) => ({
             type: "token" as const,
             id: historyToken.token,
+            mint: undefined,
           })),
       ].slice(0, this.maxOutgoingPaymentsToCheckOnStartup);
 
       for (const entry of pending) {
-        this.addOutgoingPaymentToChecker(entry.type, entry.id, true);
+        this.addOutgoingPaymentToChecker(
+          entry.type,
+          entry.id,
+          true,
+          entry.mint
+        );
       }
     },
   },

@@ -13,6 +13,7 @@ import {
 import { liveQuery } from "dexie";
 import { sumProofAmounts } from "src/js/proofs";
 import { cashuAmountToNumber } from "src/js/cashu-amount";
+import { toQuoteRef, type QuoteRef } from "src/js/quote-ref";
 
 // Shape of a proof row as stored in Dexie (amount may be number or Amount).
 type DexieProofRow = ProofLike & { reserved?: boolean; quote?: string };
@@ -148,10 +149,18 @@ export const useProofsStore = defineStore("proofs", {
         }
       });
     },
-    async getProofsForQuote(quote: string): Promise<WalletProof[]> {
+    async getProofsForQuote(ref: QuoteRef): Promise<WalletProof[]> {
+      const { quote, mint } = toQuoteRef(ref);
+      // Ecash of another mint may be reserved for a quote with the same id.
+      const others = mint
+        ? useMintsStore().mints.filter((m) => m.url !== mint)
+        : [];
+      const foreign = new Set(
+        others.flatMap((m) => m.keysets).map((k) => k.id)
+      );
       return coerceWalletProofs(
         await cashuDb.proofs.where("quote").equals(quote).toArray()
-      );
+      ).filter((proof) => !foreign.has(proof.id));
     },
     getUnreservedProofs: function (proofs: WalletProof[]) {
       return proofs.filter((p) => !p.reserved);

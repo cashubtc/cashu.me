@@ -285,7 +285,7 @@ describe("payment history store", () => {
     ).resolves.toEqual(expect.objectContaining({ quote: "new-mint-q" }));
 
     const persistedPayment = await cashuDb.paymentHistory.get(
-      "mint:new-mint-q"
+      "mint:https://mint.example:new-mint-q"
     );
     expect(persistedPayment).toEqual(
       expect.objectContaining({
@@ -408,7 +408,7 @@ describe("payment history store", () => {
       expect((await cashuDb.paymentHistory.toArray()).map((p) => p.id)).toEqual(
         ["subpayment:1"]
       );
-      expect(await cashuDb.mintQuotes.get("offer-q")).toBeDefined();
+      expect(await cashuDb.mintQuotes.get([mint, "offer-q"])).toBeDefined();
     });
 
     it("leaves pending, unpaid, queued and reserved quotes untouched", async () => {
@@ -425,6 +425,7 @@ describe("payment history store", () => {
       // Orphaned quote rows that must survive the sweep.
       await cashuDb.mintQuotes.bulkPut([
         {
+          mint,
           quote: "orphan-paid-q",
           method: PaymentMethod.Bolt11,
           request: "x",
@@ -432,6 +433,7 @@ describe("payment history store", () => {
           state: "PAID",
         },
         {
+          mint,
           quote: "orphan-queued-q",
           method: PaymentMethod.Bolt11,
           request: "x",
@@ -439,6 +441,7 @@ describe("payment history store", () => {
           state: "ISSUED",
         },
         {
+          mint,
           quote: "orphan-issued-q",
           method: PaymentMethod.Bolt11,
           request: "x",
@@ -448,11 +451,13 @@ describe("payment history store", () => {
       ]);
       await cashuDb.meltQuotes.bulkPut([
         {
+          mint,
           quote: "orphan-pending-melt-q",
           method: PaymentMethod.Bolt11,
           state: "PENDING",
         },
         {
+          mint,
           quote: "orphan-reserved-melt-q",
           method: PaymentMethod.Bolt11,
           state: "PAID",
@@ -534,7 +539,9 @@ describe("payment history store", () => {
       expect((await cashuDb.paymentHistory.toArray()).map((p) => p.id)).toEqual(
         ["melt:child"]
       );
-      expect(await cashuDb.meltQuotes.get("shared-melt-q")).toBeDefined();
+      expect(
+        await cashuDb.meltQuotes.get([mint, "shared-melt-q"])
+      ).toBeDefined();
     });
 
     it("an update that overlaps removePaymentByQuote does not recreate the quote", async () => {
@@ -568,7 +575,9 @@ describe("payment history store", () => {
       await store.removePaymentByQuote("reserved-melt-q");
 
       expect(await cashuDb.paymentHistory.count()).toBe(0);
-      expect(await cashuDb.meltQuotes.get("reserved-melt-q")).toBeDefined();
+      expect(
+        await cashuDb.meltQuotes.get([mint, "reserved-melt-q"])
+      ).toBeDefined();
     });
 
     it("sweeps orphaned unpaid melt quotes left by failed sends", async () => {
@@ -576,16 +585,19 @@ describe("payment history store", () => {
       await store.addPayment(bolt11Melt("in-flight-melt-q"));
       await cashuDb.meltQuotes.bulkPut([
         {
+          mint,
           quote: "failed-melt-q",
           method: PaymentMethod.Bolt11,
           state: "UNPAID",
         },
         {
+          mint,
           quote: "queued-melt-q",
           method: PaymentMethod.Bolt11,
           state: "UNPAID",
         },
         {
+          mint,
           quote: "reserved-melt-q",
           method: PaymentMethod.Bolt11,
           state: "UNPAID",
@@ -614,6 +626,7 @@ describe("payment history store", () => {
       );
       await cashuDb.mintQuotes.bulkPut([
         {
+          mint,
           quote: "issued-q",
           method: PaymentMethod.Bolt11,
           request: "x",
@@ -621,6 +634,7 @@ describe("payment history store", () => {
           state: "ISSUED",
         },
         {
+          mint,
           quote: "offer-done-q",
           method: PaymentMethod.Bolt12,
           request: "x",
@@ -629,6 +643,7 @@ describe("payment history store", () => {
           amount_issued: 50,
         },
         {
+          mint,
           quote: "offer-unclaimed-q",
           method: PaymentMethod.Bolt12,
           request: "x",
@@ -637,6 +652,7 @@ describe("payment history store", () => {
           amount_issued: 50,
         },
         {
+          mint,
           quote: "onchain-unclaimed-q",
           method: PaymentMethod.Onchain,
           request: "x",
@@ -645,6 +661,7 @@ describe("payment history store", () => {
           amount_issued: 0,
         },
         {
+          mint,
           quote: "unknown-method-q",
           method: "unknown" as any,
           request: "x",

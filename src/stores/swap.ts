@@ -88,7 +88,10 @@ export const useSwapStore = defineStore("swap", {
         await walletStore.melt(mintProofs, meltQuote, fromWallet);
 
         // settle invoice on other side
-        await walletStore.checkInvoiceBolt11(mintQuote.quote);
+        await walletStore.checkInvoiceBolt11({
+          quote: mintQuote.quote,
+          mint: toWallet.mint.mintUrl,
+        });
       } catch (e) {
         console.error("Error swapping", e);
         notifyError(i18n.global.t("swap.swap_error_text"));
@@ -145,7 +148,10 @@ export const useSwapStore = defineStore("swap", {
         );
         await walletStore.melt(proofs, meltQuote, fromWallet);
 
-        await walletStore.checkInvoiceBolt11(mintQuote.quote);
+        await walletStore.checkInvoiceBolt11({
+          quote: mintQuote.quote,
+          mint: toWallet.mint.mintUrl,
+        });
       } catch (e) {
         console.error("Error swapping", e);
         notifyError(i18n.global.t("swap.swap_error_text"));

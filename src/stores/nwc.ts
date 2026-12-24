@@ -205,7 +205,11 @@ export const useNWCStore = defineStore("nwc", {
         };
       }
 
-      walletStore.mintOnPaidBolt11(quote.quote, false, true);
+      walletStore.mintOnPaidBolt11(
+        { quote: quote.quote, mint: wallet.mint.mintUrl },
+        false,
+        true
+      );
 
       return {
         result_type: nwcCommand.method,
