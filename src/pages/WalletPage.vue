@@ -375,6 +375,7 @@ export default {
       "decodeRequest",
       "initializeMnemonic",
       "initPaymentHistory",
+      "recoverLockedSends",
     ]),
     ...mapActions(useCameraStore, ["closeCamera", "showCamera"]),
     ...mapActions(useNWCStore, ["listenToNWCCommands"]),
@@ -720,6 +721,8 @@ export default {
       this.subscribeToNip17DirectMessages();
     }
 
+    // Locked tokens that the last session did not put into the history.
+    this.recoverLockedSends();
     // Start background transaction reconciliation.
     this.startTransactionWorker();
 
