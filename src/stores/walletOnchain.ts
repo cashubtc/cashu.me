@@ -24,6 +24,7 @@ import { useTransactionWorkerStore } from "./transactionWorker";
 import { onchainNetwork } from "src/js/onchain";
 import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
 import { createSubpaymentHistoryQuote } from "src/js/invoice-history";
+import { sameQuote, type QuoteRef } from "src/js/quote-ref";
 import { usePaymentHistoryStore } from "./paymentHistory";
 
 type AppMintQuote = Omit<
@@ -96,7 +97,7 @@ export async function requestMintOnchain(
 
 export async function mintOnPaidOnchain(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   verbose = true,
   kickOffInvoiceChecker = true,
   hideInvoiceDetailsOnMint = true
@@ -111,15 +112,15 @@ export async function mintOnPaidOnchain(
 
 export async function checkOnchainAndMint(
   this: any,
-  quoteId: string,
+  ref: QuoteRef,
   verbose = true,
   hideInvoiceDetailsOnMint = true
 ) {
   const uIStore = useUiStore();
   const proofsStore = useProofsStore();
   const mintStore = useMintsStore();
-  const invoice = this.invoiceHistory.find(
-    (i: InvoiceHistory) => i.quote === quoteId
+  const invoice = this.invoiceHistory.find((i: InvoiceHistory) =>
+    sameQuote(i, ref)
   );
   if (!invoice) throw new Error("on-chain quote not found");
 
@@ -129,7 +130,7 @@ export async function checkOnchainAndMint(
   if (!invoice.network) {
     invoice.network = onchainNetwork(invoice.request);
     const networkUpdated = await usePaymentHistoryStore().updatePayment(
-      invoice.quote,
+      invoice,
       {
         network: invoice.network,
       }
@@ -154,7 +155,7 @@ export async function checkOnchainAndMint(
     uIStore.unlockMutex();
   }
   try {
-    const updated = await mintWallet.checkMintQuoteOnchain(quoteId);
+    const updated = await mintWallet.checkMintQuoteOnchain(invoice.quote);
     const paid = cashuAmountToNumber(updated.amount_paid);
     const issued = cashuAmountToNumber(updated.amount_issued);
     const delta = paid - issued;
@@ -163,14 +164,13 @@ export async function checkOnchainAndMint(
     const paymentHistoryStore = usePaymentHistoryStore();
     await paymentHistoryStore.upsertMintQuote(
       invoice.mintQuote,
-      PaymentMethod.Onchain
+      PaymentMethod.Onchain,
+      invoice.mint
     );
-    if (
-      paymentHistoryStore.paymentHistory.some((p) => p.quote === invoice.quote)
-    ) {
+    if (paymentHistoryStore.paymentHistory.some((p) => sameQuote(p, invoice))) {
       this.syncPaymentHistoryCache?.();
     }
-    if (this.invoiceData.quote === invoice.quote) {
+    if (sameQuote(this.invoiceData, invoice)) {
       this.invoiceData.mintQuote = invoice.mintQuote;
     }
 
@@ -192,16 +192,17 @@ export async function checkOnchainAndMint(
     );
     await proofsStore.addProofs(proofs);
 
-    const mintQuoteAfterMint = await mintWallet.checkMintQuoteOnchain(quoteId);
+    const mintQuoteAfterMint = await mintWallet.checkMintQuoteOnchain(
+      invoice.quote
+    );
     const normalizedMintQuote = normalizeMintQuote(mintQuoteAfterMint);
     invoice.mintQuote = normalizedMintQuote;
     await paymentHistoryStore.upsertMintQuote(
       normalizedMintQuote,
-      PaymentMethod.Onchain
+      PaymentMethod.Onchain,
+      invoice.mint
     );
-    if (
-      paymentHistoryStore.paymentHistory.some((p) => p.quote === invoice.quote)
-    ) {
+    if (paymentHistoryStore.paymentHistory.some((p) => sameQuote(p, invoice))) {
       this.syncPaymentHistoryCache?.();
     }
 
@@ -220,7 +221,7 @@ export async function checkOnchainAndMint(
         type: PaymentMethod.OnchainSubpayment,
       });
     } else {
-      await this.setInvoicePaid(invoice.quote, {
+      await this.setInvoicePaid(invoice, {
         amount: delta,
         mintQuote: normalizedMintQuote,
       });
@@ -345,24 +346,24 @@ export async function meltOnchain(
 
 export async function checkOutgoingOnchain(
   this: any,
-  quote: string,
+  ref: QuoteRef,
   verbose = true
 ) {
   const uIStore = useUiStore();
   const proofsStore = useProofsStore();
-  const invoice = this.invoiceHistory.find(
-    (i: InvoiceHistory) => i.quote === quote
+  const invoice = this.invoiceHistory.find((i: InvoiceHistory) =>
+    sameQuote(i, ref)
   );
   if (!invoice) {
     throw new Error("invoice not found");
   }
   const mintWallet = await this.mintWallet(invoice.mint, invoice.unit);
-  const proofs = await proofsStore.getProofsForQuote(quote);
+  const proofs = await proofsStore.getProofsForQuote(invoice);
   try {
     const meltQuote = normalizeMeltQuote(
-      await mintWallet.mint.checkMeltQuoteOnchain(quote)
+      await mintWallet.mint.checkMeltQuoteOnchain(invoice.quote)
     );
-    await this.updateOutgoingInvoiceInHistory(meltQuote);
+    await this.updateOutgoingInvoiceInHistory(meltQuote, invoice.mint);
 
     if (meltQuote.state === MeltQuoteState.PENDING) {
       if (verbose) notify("Payment pending");
@@ -371,14 +372,14 @@ export async function checkOutgoingOnchain(
 
     if (meltQuote.state === MeltQuoteState.UNPAID) {
       await proofsStore.setReserved(proofs, false);
-      await this.removeOutgoingInvoiceFromHistory(quote);
-      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(quote);
+      await this.removeOutgoingInvoiceFromHistory(invoice);
+      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(invoice);
       notifyWarning(this.t("wallet.notifications.lightning_payment_failed"));
     }
 
     if (meltQuote.state === MeltQuoteState.PAID) {
       const finalizeData = await this.finalizePaidMeltInvoice(
-        quote,
+        invoice,
         mintWallet,
         meltQuote,
         proofs,
@@ -390,7 +391,7 @@ export async function checkOutgoingOnchain(
           amount: uIStore.formatCurrency(finalizeData.amountPaid, invoice.unit),
         })
       );
-      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(quote);
+      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(invoice);
     }
   } catch (error: any) {
     if (verbose && error?.message !== "Payment pending") {

@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { sameQuote, toQuoteRef, type QuoteRef } from "src/js/quote-ref";
 import { currentDateStr } from "src/js/utils";
 import { useMintsStore, WalletProof, MintClass, StoredMint } from "./mints";
 import { useLocalStorage } from "@vueuse/core";
@@ -537,10 +538,10 @@ export const useWalletStore = defineStore("wallet", {
      * Sets an invoice status to paid
      */
     async setInvoicePaid(
-      quoteId: string,
+      ref: QuoteRef,
       updates?: { amount?: number; mintQuote?: any }
     ) {
-      const invoice = this.invoiceHistory.find((i) => i.quote === quoteId);
+      const invoice = this.invoiceHistory.find((i) => sameQuote(i, ref));
       if (!invoice) return;
       invoice.status = "paid";
       invoice.paidDate = currentDateStr();
@@ -548,7 +549,7 @@ export const useWalletStore = defineStore("wallet", {
       if (updates?.mintQuote) invoice.mintQuote = updates.mintQuote;
 
       // Update invoiceData if it matches the paid invoice
-      if (this.invoiceData.quote === quoteId) {
+      if (sameQuote(this.invoiceData, invoice)) {
         this.invoiceData.status = "paid";
         this.invoiceData.paidDate = invoice.paidDate;
         if (updates?.amount !== undefined) {
@@ -559,7 +560,7 @@ export const useWalletStore = defineStore("wallet", {
       try {
         const paymentHistoryStore = usePaymentHistoryStore();
         const paidDate = await paymentHistoryStore.setPaymentPaid(
-          quoteId,
+          invoice,
           updates
         );
         if (paidDate) {
@@ -1189,7 +1190,7 @@ export const useWalletStore = defineStore("wallet", {
       return true;
     },
     checkInvoiceBolt11: async function (
-      quote: string,
+      quote: QuoteRef,
       verbose = true,
       hideInvoiceDetailsOnMint = true
     ) {
@@ -1202,17 +1203,23 @@ export const useWalletStore = defineStore("wallet", {
     },
     checkOutgoingInvoiceGeneric: checkOutgoingInvoiceGeneric,
     finalizePaidMeltInvoice: finalizePaidMeltInvoice,
-    checkOutgoingInvoiceBolt11: async function (quote: string, verbose = true) {
+    checkOutgoingInvoiceBolt11: async function (
+      quote: QuoteRef,
+      verbose = true
+    ) {
       return await checkOutgoingInvoiceBolt11.call(this, quote, verbose);
     },
-    checkOutgoingInvoiceBolt12: async function (quote: string, verbose = true) {
+    checkOutgoingInvoiceBolt12: async function (
+      quote: QuoteRef,
+      verbose = true
+    ) {
       return await checkOutgoingInvoiceBolt12.call(this, quote, verbose);
     },
-    checkOutgoingOnchain: async function (quote: string, verbose = true) {
+    checkOutgoingOnchain: async function (quote: QuoteRef, verbose = true) {
       return await checkOutgoingOnchain.call(this, quote, verbose);
     },
-    checkOutgoingInvoice: async function (quote: string, verbose = true) {
-      const invoice = this.invoiceHistory.find((i) => i.quote === quote);
+    checkOutgoingInvoice: async function (quote: QuoteRef, verbose = true) {
+      const invoice = this.invoiceHistory.find((i) => sameQuote(i, quote));
       if (!invoice) {
         throw new Error("invoice not found");
       }
@@ -1225,7 +1232,7 @@ export const useWalletStore = defineStore("wallet", {
       return await this.checkOutgoingInvoiceBolt11(quote, verbose);
     },
     checkOfferAndMintBolt12: async function (
-      quote: string,
+      quote: QuoteRef,
       verbose = true,
       hideInvoiceDetailsOnMint = true
     ) {
@@ -1237,7 +1244,7 @@ export const useWalletStore = defineStore("wallet", {
       );
     },
     checkOnchainAndMint: async function (
-      quote: string,
+      quote: QuoteRef,
       verbose = true,
       hideInvoiceDetailsOnMint = true
     ) {
@@ -1365,7 +1372,7 @@ export const useWalletStore = defineStore("wallet", {
     },
     mintOnPaid: mintOnPaidBolt11,
     mintOnPaidBolt11: async function (
-      quote: string,
+      quote: QuoteRef,
       verbose = true,
       kickOffInvoiceChecker = true,
       hideInvoiceDetailsOnMint = true
@@ -1408,13 +1415,10 @@ export const useWalletStore = defineStore("wallet", {
       } catch (error) {
         console.error("Could not persist outgoing payment history", error);
       }
-      useTransactionWorkerStore().addOutgoingInvoiceToChecker?.(
-        quote.quote,
-        true
-      );
+      useTransactionWorkerStore().addOutgoingInvoiceToChecker?.(invoice, true);
     },
-    removeOutgoingInvoiceFromHistory: async function (quote: string) {
-      const index = this.invoiceHistory.findIndex((i) => i.quote === quote);
+    removeOutgoingInvoiceFromHistory: async function (quote: QuoteRef) {
+      const index = this.invoiceHistory.findIndex((i) => sameQuote(i, quote));
       if (index >= 0) {
         this.invoiceHistory.splice(index, 1);
       }
@@ -1431,10 +1435,12 @@ export const useWalletStore = defineStore("wallet", {
     },
     updateOutgoingInvoiceInHistory: async function (
       quote: AppMeltQuote,
+      mint: string,
       options?: { status?: "pending" | "paid"; amount?: number }
     ) {
+      const ref = { quote: quote.quote, mint };
       this.invoiceHistory
-        .filter((i) => i.quote === quote.quote)
+        .filter((i) => sameQuote(i, ref))
         .forEach((i) => {
           if (options) {
             if (options.status) {
@@ -1466,7 +1472,7 @@ export const useWalletStore = defineStore("wallet", {
           updates.amount = options.amount;
         }
         const updated = await usePaymentHistoryStore().updatePayment(
-          quote.quote,
+          ref,
           updates
         );
         if (updated) {

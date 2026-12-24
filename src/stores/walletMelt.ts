@@ -23,6 +23,7 @@ import { usePaymentHistoryStore } from "./paymentHistory";
 import { useProofsStore } from "./proofs";
 import { type MutexPriority, useUiStore } from "src/stores/ui";
 import { cashuAmountOrZero } from "src/js/cashu-amount";
+import { sameQuote, type QuoteRef } from "src/js/quote-ref";
 
 let isUnloading = false;
 if (typeof window !== "undefined") {
@@ -152,6 +153,8 @@ export async function meltGeneric(
   mutexPriority: MutexPriority = "normal"
 ) {
   const uIStore = useUiStore();
+  const { mintUrl } = mintWallet.mint;
+  const ref = { quote: quote.quote, mint: mintUrl };
   const amount = quote.amount + quote.fee_reserve;
 
   let sendProofs: ProofLike[] = [];
@@ -179,7 +182,7 @@ export async function meltGeneric(
   try {
     await this.addOutgoingPendingInvoiceToHistory(
       quote,
-      mintWallet.mint.mintUrl,
+      mintUrl,
       mintWallet.unit,
       method
     );
@@ -201,7 +204,7 @@ export async function meltGeneric(
             sendProofs,
             { keysetId: mintWallet.keysetId }
           );
-          await this.setMeltChangeOutputData(quote.quote, preview.outputData);
+          await this.setMeltChangeOutputData(ref, preview.outputData);
           return await mintWallet.completeMelt(
             preview,
             undefined,
@@ -210,9 +213,9 @@ export async function meltGeneric(
         }
       );
       paidMeltQuote = normalizeMeltQuote(data.quote);
-      await this.updateOutgoingInvoiceInHistory(paidMeltQuote);
+      await this.updateOutgoingInvoiceInHistory(paidMeltQuote, mintUrl);
       if (data.outputData?.length) {
-        await this.setMeltChangeOutputData(quote.quote, data.outputData);
+        await this.setMeltChangeOutputData(ref, data.outputData);
       }
     } catch (error) {
       throw error;
@@ -244,12 +247,12 @@ export async function meltGeneric(
 
     const finalMeltQuote = paidMeltQuote || quote;
     finalMeltQuote.fee_paid = Math.max(0, amount_paid - finalMeltQuote.amount);
-    await this.updateOutgoingInvoiceInHistory(finalMeltQuote, {
+    await this.updateOutgoingInvoiceInHistory(finalMeltQuote, mintUrl, {
       status: "paid",
       amount: -amount_paid,
     });
-    await this.clearMeltChangeOutputData(quote.quote);
-    useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(quote.quote);
+    await this.clearMeltChangeOutputData(ref);
+    useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(ref);
 
     this.payInvoiceData.invoice = { sat: 0, memo: "", request: "" };
     this.payInvoiceData.show = false;
@@ -259,7 +262,7 @@ export async function meltGeneric(
       throw error;
     }
     const meltQuote = normalizeMeltQuote(await checkQuote(quote.quote));
-    await this.updateOutgoingInvoiceInHistory(meltQuote);
+    await this.updateOutgoingInvoiceInHistory(meltQuote, mintUrl);
 
     if (
       meltQuote.state == MeltQuoteState.PAID ||
@@ -276,7 +279,7 @@ export async function meltGeneric(
       throw error;
     }
     await proofsStore.setReserved(sendProofs, false);
-    await this.removeOutgoingInvoiceFromHistory(quote.quote);
+    await this.removeOutgoingInvoiceFromHistory(ref);
     console.error(error);
     if (!silent) notifyApiError(error, "Payment failed");
     throw error;
@@ -288,13 +291,13 @@ export async function meltGeneric(
 
 export async function checkOutgoingInvoiceGeneric(
   this: any,
-  quote: string,
+  ref: QuoteRef,
   verbose = true,
   checkQuote: CheckOutgoingMeltQuoteFn
 ) {
   const uIStore = useUiStore();
   const mintStore = useMintsStore();
-  const invoice = this.invoiceHistory.find((i: any) => i.quote === quote);
+  const invoice = this.invoiceHistory.find((i: any) => sameQuote(i, ref));
   if (!invoice) {
     throw new Error("invoice not found");
   }
@@ -303,10 +306,12 @@ export async function checkOutgoingInvoiceGeneric(
   if (!mint) {
     throw new Error("mint not found");
   }
-  const proofs = await proofsStore.getProofsForQuote(quote);
+  const proofs = await proofsStore.getProofsForQuote(invoice);
   try {
-    const meltQuote = normalizeMeltQuote(await checkQuote(mintWallet, quote));
-    await this.updateOutgoingInvoiceInHistory(meltQuote);
+    const meltQuote = normalizeMeltQuote(
+      await checkQuote(mintWallet, invoice.quote)
+    );
+    await this.updateOutgoingInvoiceInHistory(meltQuote, invoice.mint);
     if (meltQuote.state == MeltQuoteState.PENDING) {
       console.log("### mintQuote not paid yet");
       if (verbose) {
@@ -315,12 +320,12 @@ export async function checkOutgoingInvoiceGeneric(
       throw new Error("invoice not paid yet.");
     } else if (meltQuote.state == MeltQuoteState.UNPAID) {
       await useProofsStore().setReserved(proofs, false);
-      await this.removeOutgoingInvoiceFromHistory(quote);
-      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(quote);
+      await this.removeOutgoingInvoiceFromHistory(invoice);
+      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(invoice);
       notifyWarning(this.t("wallet.notifications.lightning_payment_failed"));
     } else if (meltQuote.state == MeltQuoteState.PAID) {
       const finalizeData = await this.finalizePaidMeltInvoice(
-        quote,
+        invoice,
         mintWallet,
         meltQuote,
         proofs,
@@ -337,7 +342,7 @@ export async function checkOutgoingInvoiceGeneric(
           })
         );
       }
-      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(quote);
+      useTransactionWorkerStore().removeOutgoingInvoiceFromChecker?.(invoice);
     }
   } catch (error: any) {
     if (verbose) {
@@ -350,13 +355,13 @@ export async function checkOutgoingInvoiceGeneric(
 
 export async function finalizePaidMeltInvoice(
   this: any,
-  quote: string,
+  ref: QuoteRef,
   mintWallet: Wallet,
   meltQuote: AppMeltQuote,
   proofs: WalletProof[],
   checkSpentProofs = true
 ) {
-  const invoice = this.invoiceHistory.find((i: any) => i.quote === quote);
+  const invoice = this.invoiceHistory.find((i: any) => sameQuote(i, ref));
   if (!invoice) throw new Error("invoice not found");
 
   let returnedChange = 0;
@@ -395,22 +400,22 @@ export async function finalizePaidMeltInvoice(
   const actualFee = Math.max(0, meltQuote.fee_reserve - returnedChange);
   meltQuote.fee_paid = actualFee;
   const amountPaid = meltQuote.amount + actualFee;
-  await this.updateOutgoingInvoiceInHistory(meltQuote, {
+  await this.updateOutgoingInvoiceInHistory(meltQuote, invoice.mint, {
     status: "paid",
     amount: -amountPaid,
   });
-  await this.clearMeltChangeOutputData(quote);
+  await this.clearMeltChangeOutputData(invoice);
   return { amountPaid, returnedChange, spentProofs };
 }
 
 export async function setMeltChangeOutputData(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   outputData: any[]
 ) {
   const serialized = outputData.map((output) => OutputData.serialize(output));
   this.invoiceHistory
-    .filter((i: any) => i.quote === quote)
+    .filter((i: any) => sameQuote(i, quote))
     .forEach((i: any) => {
       i.meltChangeOutputData = serialized;
       i.meltOutputData = [];
@@ -424,9 +429,9 @@ export async function setMeltChangeOutputData(
   }
 }
 
-export async function clearMeltChangeOutputData(this: any, quote: string) {
+export async function clearMeltChangeOutputData(this: any, quote: QuoteRef) {
   this.invoiceHistory
-    .filter((i: any) => i.quote === quote)
+    .filter((i: any) => sameQuote(i, quote))
     .forEach((i: any) => {
       i.meltChangeOutputData = [];
       i.meltOutputData = [];
