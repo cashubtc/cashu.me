@@ -88,13 +88,18 @@ and reports the defects; it does not silently change wallet behavior.
 
 ### UI-004 — Lightning deep links do not parse the supplied invoice
 
+- Fixed: Lightning parameters use the ordinary parser after wallet initialization.
+  Valid links, including `web+lightning:` links from the installed PWA, display a
+  quote without paying; invalid invoices receive parser feedback.
+
 - Severity: medium.
 - Reproduce: fund a wallet and open `/?lightning=<valid BOLT11 invoice>`.
 - Expected: invoice parsing and the payable quote appear, as when pasting it.
 - Actual: the input contains the invoice, but no payment action appears.
 - Evidence: the input matches the real counterparty invoice while the quote
   action never appears. `WalletPage.vue` assigns the input directly.
-- Regression: `a Lightning deep link parses its prefilled invoice`.
+- Regression: `a Lightning deep link with … prefix parses its invoice`, for bare,
+  `lightning:` and `web+lightning:` invoices.
 
 ### UI-005 — Structurally invalid backup JSON is accepted
 
