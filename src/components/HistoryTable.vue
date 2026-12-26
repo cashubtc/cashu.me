@@ -391,14 +391,14 @@ export default defineComponent({
         }
       } else if (transaction.type === UnifiedTransactionType.Onchain) {
         if (transaction.amount < 0) {
-          this.checkOutgoingInvoice(transaction.quote, true);
+          this.checkOutgoingInvoice(transaction, true);
         } else if (transaction.method === PaymentMethod.OnchainSubpayment) {
           this.checkOnchainAndMint(
             mintQuoteForHistoryInvoice(transaction),
             true
           );
         } else {
-          this.checkOnchainAndMint(transaction.quote, true);
+          this.checkOnchainAndMint(transaction, true);
         }
       } else if (transaction.type === UnifiedTransactionType.Lightning) {
         const isBolt12 =
@@ -406,14 +406,14 @@ export default defineComponent({
           transaction.method === PaymentMethod.Bolt12Subpayment;
 
         if (transaction.amount < 0) {
-          this.checkOutgoingInvoice(transaction.quote, true);
+          this.checkOutgoingInvoice(transaction, true);
         } else if (isBolt12) {
           this.checkOfferAndMintBolt12(
             mintQuoteForHistoryInvoice(transaction),
             true
           );
         } else if (transaction.amount > 0) {
-          this.checkInvoiceBolt11(transaction.quote, true);
+          this.checkInvoiceBolt11(transaction, true);
         }
       }
     },
@@ -462,7 +462,7 @@ export default defineComponent({
           invoice.method === PaymentMethod.OnchainSubpayment
         ) {
           if (invoice.amount < 0) {
-            this.checkOutgoingInvoice(invoice.quote, false);
+            this.checkOutgoingInvoice(invoice, false);
           } else if (invoice.method === PaymentMethod.OnchainSubpayment) {
             this.checkOnchainAndMint(
               mintQuoteForHistoryInvoice(invoice),
@@ -470,7 +470,7 @@ export default defineComponent({
               false
             );
           } else {
-            this.checkOnchainAndMint(invoice.quote, false, false);
+            this.checkOnchainAndMint(invoice, false, false);
           }
           return;
         }
@@ -479,8 +479,8 @@ export default defineComponent({
           invoice.method === PaymentMethod.Bolt12Subpayment;
 
         if (invoice.amount < 0) {
-          this.addOutgoingInvoiceToChecker(invoice.quote, true);
-          this.checkOutgoingInvoice(invoice.quote, true);
+          this.addOutgoingInvoiceToChecker(invoice, true);
+          this.checkOutgoingInvoice(invoice, true);
         } else if (isBolt12) {
           this.addBolt12OfferToChecker(
             mintQuoteForHistoryInvoice(invoice),
@@ -492,9 +492,9 @@ export default defineComponent({
             false
           );
         } else if (invoice.amount > 0) {
-          this.addInvoiceToChecker(invoice.quote, true);
+          this.addInvoiceToChecker(invoice, true);
           try {
-            await this.checkInvoiceBolt11(invoice.quote, false, false);
+            await this.checkInvoiceBolt11(invoice, false, false);
           } catch (e) {
             // Handle error
           }

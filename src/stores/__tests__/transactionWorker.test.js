@@ -10,6 +10,8 @@ import { useTokensStore } from "src/stores/tokens";
 import { cashuDb } from "src/stores/dexie";
 import { PaymentMethod } from "src/stores/walletTypes";
 
+const ofQuote = (quote) => expect.objectContaining({ quote });
+
 function pendingInvoice(quote, overrides = {}) {
   return {
     quote,
@@ -176,7 +178,7 @@ describe("transaction worker", () => {
     worker.mintLastRequestAt[mintUrl] = 0;
     await worker.processTransactions(walletStore);
 
-    expect(checkInvoiceBolt11).toHaveBeenCalledWith("old-q", false);
+    expect(checkInvoiceBolt11).toHaveBeenCalledWith(ofQuote("old-q"), false);
   });
 
   it("starts for sent-token checks when incoming polling is disabled", () => {
@@ -244,7 +246,10 @@ describe("transaction worker", () => {
 
     const firstDispatch = worker.processTransactions(walletStore);
     await vi.waitFor(() =>
-      expect(checkOutgoingInvoice).toHaveBeenCalledWith("fast-out-1", false)
+      expect(checkOutgoingInvoice).toHaveBeenCalledWith(
+        ofQuote("fast-out-1"),
+        false
+      )
     );
     await vi.waitFor(() =>
       expect(worker.mintLaneInFlight["https://fast.example"]).toBeUndefined()
@@ -254,7 +259,10 @@ describe("transaction worker", () => {
       Date.now() - worker.checkInterval;
     const secondDispatch = worker.processTransactions(walletStore);
     await vi.waitFor(() =>
-      expect(checkOutgoingInvoice).toHaveBeenCalledWith("fast-out-2", false)
+      expect(checkOutgoingInvoice).toHaveBeenCalledWith(
+        ofQuote("fast-out-2"),
+        false
+      )
     );
 
     expect(worker.mintLaneInFlight["https://slow.example"]).toBe(true);
@@ -412,7 +420,10 @@ describe("transaction worker", () => {
     worker.mintLastRequestAt["https://mint.example"] = 0;
     await worker.processIncomingTransactionsNow(walletStore);
     expect(checkInvoiceBolt11).toHaveBeenCalledTimes(2);
-    expect(checkInvoiceBolt11).toHaveBeenLastCalledWith("new-q", false);
+    expect(checkInvoiceBolt11).toHaveBeenLastCalledWith(
+      ofQuote("new-q"),
+      false
+    );
   });
 
   it("paces incoming work that arrives during an outgoing mint job", async () => {
@@ -455,7 +466,10 @@ describe("transaction worker", () => {
 
     worker.mintLastRequestAt["https://mint.example"] = 0;
     await worker.processIncomingTransactionsNow(walletStore);
-    expect(checkInvoiceBolt11).toHaveBeenCalledWith("incoming-q", false);
+    expect(checkInvoiceBolt11).toHaveBeenCalledWith(
+      ofQuote("incoming-q"),
+      false
+    );
   });
 
   it("rate-limits completed requests per mint, not globally", async () => {
@@ -488,8 +502,8 @@ describe("transaction worker", () => {
       Date.now() - worker.checkInterval;
     await worker.processTransactions(walletStore);
     expect(checkInvoiceBolt11).toHaveBeenCalledTimes(2);
-    expect(checkInvoiceBolt11.mock.calls[0][0]).toBe("second-q");
-    expect(checkInvoiceBolt11.mock.calls[1][0]).toBe("first-q");
+    expect(checkInvoiceBolt11.mock.calls[0][0]).toEqual(ofQuote("second-q"));
+    expect(checkInvoiceBolt11.mock.calls[1][0]).toEqual(ofQuote("first-q"));
   });
 
   it("batch-checks every due quote for a mint in one request", async () => {
@@ -667,7 +681,7 @@ describe("transaction worker", () => {
     expect(mintWallet.prepareBatchMint).toHaveBeenCalledOnce();
     expect(addProofs).toHaveBeenCalledOnce();
     expect(walletStore.setInvoicePaid).toHaveBeenCalledWith(
-      "paid-q",
+      ofQuote("paid-q"),
       expect.any(Object)
     );
     expect(worker.quotes).toEqual([
@@ -797,7 +811,7 @@ describe("transaction worker", () => {
     expect(checkMintQuoteBatchBolt11).toHaveBeenCalledTimes(2);
     expect(prepareBatchMint).not.toHaveBeenCalled();
     expect(walletStore.setInvoicePaid).toHaveBeenCalledWith(
-      "race-q",
+      ofQuote("race-q"),
       expect.objectContaining({
         mintQuote: expect.objectContaining({ state: "ISSUED" }),
       })
@@ -849,7 +863,7 @@ describe("transaction worker", () => {
 
     expect(checkMintQuoteBatchBolt11).toHaveBeenCalledOnce();
     expect(walletStore.checkInvoiceBolt11).toHaveBeenCalledWith(
-      "first-q",
+      ofQuote("first-q"),
       false
     );
   });
@@ -951,7 +965,7 @@ describe("transaction worker", () => {
     expect(
       worker.reusableMintCooldowns["https://online.example"]
     ).toBeUndefined();
-    expect(checkInvoiceBolt11).toHaveBeenCalledWith("online-q", false);
+    expect(checkInvoiceBolt11).toHaveBeenCalledWith(ofQuote("online-q"), false);
   });
 
   it("preserves queue metadata when WebSockets add the same fallback twice", () => {
@@ -1023,7 +1037,7 @@ describe("transaction worker", () => {
     );
     expect(walletStore.mintOnPaidBolt11).toHaveBeenCalledTimes(10);
     expect(
-      walletStore.mintOnPaidBolt11.mock.calls.map(([quote]) => quote)
+      walletStore.mintOnPaidBolt11.mock.calls.map(([{ quote }]) => quote)
     ).toEqual(singleInvoices.slice(0, 10).map((invoice) => invoice.quote));
   });
 
@@ -1076,12 +1090,12 @@ describe("transaction worker", () => {
     expect(walletStore.mintWallet).toHaveBeenCalledTimes(2);
     expect(walletStore.mintOnPaidBolt11).toHaveBeenCalledTimes(2);
     expect(walletStore.mintOnPaidBolt11).toHaveBeenCalledWith(
-      "a-q",
+      ofQuote("a-q"),
       false,
       false
     );
     expect(walletStore.mintOnPaidBolt11).toHaveBeenCalledWith(
-      "b-q",
+      ofQuote("b-q"),
       false,
       false
     );
@@ -1163,12 +1177,12 @@ describe("transaction worker", () => {
     ]);
     expect(worker.onchainQuotes[0].usesBatchPath).toBe(true);
     expect(walletStore.mintOnPaidBolt12).toHaveBeenCalledWith(
-      "bolt12-q",
+      ofQuote("bolt12-q"),
       false,
       false
     );
     expect(walletStore.mintOnPaidOnchain).toHaveBeenCalledWith(
-      "onchain-q",
+      ofQuote("onchain-q"),
       false,
       false
     );
@@ -1273,7 +1287,8 @@ describe("transaction worker", () => {
     );
     expect(upsertMintQuote).toHaveBeenCalledWith(
       invoice.mintQuote,
-      PaymentMethod.Onchain
+      PaymentMethod.Onchain,
+      invoice.mint
     );
     expect(walletStore.invoiceData.mintQuote).toBe(invoice.mintQuote);
     expect(walletStore.syncPaymentHistoryCache).toHaveBeenCalledOnce();

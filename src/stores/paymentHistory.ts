@@ -1,9 +1,10 @@
 import { defineStore } from "pinia";
 import { liveQuery } from "dexie";
 import { MeltQuoteState, MintQuoteState } from "@cashu/cashu-ts";
-import { cashuDb } from "./dexie";
+import { cashuDb, paymentId } from "./dexie";
 import { PaymentMethod } from "src/stores/walletTypes";
 import { currentDateStr } from "src/js/utils";
+import { sameQuote, toQuoteRef, type QuoteRef } from "src/js/quote-ref";
 import {
   cashuAmountOrZero,
   normalizeCashuQuoteAmounts,
@@ -17,6 +18,7 @@ export type QuoteMethod =
   | PaymentMethod.Onchain;
 
 export type MintQuoteRow = {
+  mint: string;
   quote: string;
   method: QuoteMethod;
   request: string;
@@ -31,6 +33,7 @@ export type MintQuoteRow = {
 };
 
 export type MeltQuoteRow = {
+  mint: string;
   quote: string;
   method: QuoteMethod;
   request?: string;
@@ -191,7 +194,7 @@ function paymentIdForInvoice(
 ): string {
   if (invoice.id) return invoice.id;
   if (invoice.quote?.startsWith("subpayment:")) return invoice.quote;
-  return `${direction}:${quoteId}`;
+  return paymentId({ direction, mint: invoice.mint, quote: quoteId });
 }
 
 function compactRecord<T extends Record<string, any>>(record: T): T {
@@ -241,11 +244,19 @@ export function buildPaymentRowsFromLegacyInvoice(
   });
 
   if (direction === "mint" && invoice.mintQuote) {
-    const mintQuote = normalizeMintQuote(invoice.mintQuote, method);
+    const mintQuote = normalizeMintQuote(
+      invoice.mintQuote,
+      method,
+      invoice.mint
+    );
     return { payment, mintQuote };
   }
   if (direction === "melt" && invoice.meltQuote) {
-    const meltQuote = normalizeMeltQuote(invoice.meltQuote, method);
+    const meltQuote = normalizeMeltQuote(
+      invoice.meltQuote,
+      method,
+      invoice.mint
+    );
     return { payment, meltQuote };
   }
   return { payment };
@@ -253,10 +264,12 @@ export function buildPaymentRowsFromLegacyInvoice(
 
 export function normalizeMintQuote(
   quote: Record<string, any>,
-  method: QuoteMethod
+  method: QuoteMethod,
+  mint: string
 ): MintQuoteRow {
   return compactRecord({
     ...normalizeCashuQuoteAmounts(quote),
+    mint: mint ?? "",
     quote: quote.quote,
     method,
   }) as MintQuoteRow;
@@ -264,10 +277,12 @@ export function normalizeMintQuote(
 
 export function normalizeMeltQuote(
   quote: Record<string, any>,
-  method: QuoteMethod
+  method: QuoteMethod,
+  mint: string
 ): MeltQuoteRow {
   return compactRecord({
     ...normalizeCashuQuoteAmounts(quote),
+    mint: mint ?? "",
     quote: quote.quote,
     method,
   }) as MeltQuoteRow;
@@ -295,6 +310,10 @@ function isFinalMintQuote(quote: MintQuoteRow, settled: boolean): boolean {
   } catch {
     return false;
   }
+}
+
+function quoteKey({ mint, quote }: { mint?: string; quote: string }) {
+  return JSON.stringify([mint ?? "", quote]);
 }
 
 function sortPayments(payments: PaymentHistoryRow[]) {
@@ -368,14 +387,14 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       this.rebuildInvoiceHistory();
     },
     rebuildInvoiceHistory() {
-      const mintQuotesById = new Map(this.mintQuotes.map((q) => [q.quote, q]));
-      const meltQuotesById = new Map(this.meltQuotes.map((q) => [q.quote, q]));
+      const mintQuotes = new Map(this.mintQuotes.map((q) => [quoteKey(q), q]));
+      const meltQuotes = new Map(this.meltQuotes.map((q) => [quoteKey(q), q]));
       this.invoiceHistory = this.paymentHistory.map((payment) =>
         buildLegacyInvoice(
           payment,
           payment.direction === "mint"
-            ? mintQuotesById.get(payment.quote)
-            : meltQuotesById.get(payment.quote)
+            ? mintQuotes.get(quoteKey(payment))
+            : meltQuotes.get(quoteKey(payment))
         )
       );
     },
@@ -414,8 +433,16 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       await this.refreshFromDexie();
       return payment;
     },
+    /** The payments of a quote, for use inside a transaction. */
+    async storedPayments(ref: QuoteRef): Promise<PaymentHistoryRow[]> {
+      const payments = await cashuDb.paymentHistory
+        .where("quote")
+        .equals(toQuoteRef(ref).quote)
+        .toArray();
+      return payments.filter((payment) => sameQuote(payment, ref));
+    },
     async updatePayment(
-      quote: string,
+      ref: QuoteRef,
       updates: Partial<PaymentHistoryRow> & {
         mintQuote?: Record<string, any>;
         meltQuote?: Record<string, any>;
@@ -429,22 +456,19 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
         cashuDb.mintQuotes,
         cashuDb.meltQuotes,
         async () => {
-          const payments = await cashuDb.paymentHistory
-            .where("quote")
-            .equals(quote)
-            .toArray();
+          const payments = await this.storedPayments(ref);
           if (payments.length === 0) return false;
           for (const payment of payments) {
             const { mintQuote, meltQuote, ...paymentUpdates } = updates;
             await cashuDb.paymentHistory.update(payment.id, paymentUpdates);
             if (mintQuote) {
               await cashuDb.mintQuotes.put(
-                normalizeMintQuote(mintQuote, payment.method)
+                normalizeMintQuote(mintQuote, payment.method, payment.mint)
               );
             }
             if (meltQuote) {
               await cashuDb.meltQuotes.put(
-                normalizeMeltQuote(meltQuote, payment.method)
+                normalizeMeltQuote(meltQuote, payment.method, payment.mint)
               );
             }
           }
@@ -455,10 +479,11 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       return updated;
     },
     /**
-     * Delete the payment rows of `quote` and the quote row they referenced,
+     * Delete the payment rows of a quote and the quote row they referenced,
      * unless another payment or a stored proof still references that quote.
      */
-    async removePaymentByQuote(quote: string) {
+    async removePaymentByQuote(ref: QuoteRef) {
+      const { quote } = toQuoteRef(ref);
       const removed = await cashuDb.transaction(
         "rw",
         [
@@ -468,25 +493,25 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
           cashuDb.proofs,
         ],
         async () => {
-          const rows = await cashuDb.paymentHistory
-            .where("quote")
-            .equals(quote)
-            .toArray();
+          const rows = await this.storedPayments(ref);
           if (rows.length === 0) return false;
           await cashuDb.paymentHistory.bulkDelete(rows.map((row) => row.id));
           // Every row with this `quote` is gone, so only a `parentQuote`
           // reference can remain.
-          const stillReferenced =
-            (await cashuDb.paymentHistory
-              .where("parentQuote")
-              .equals(quote)
-              .count()) > 0 ||
-            (await cashuDb.proofs.where("quote").equals(quote).count()) > 0;
-          if (stillReferenced) return true;
-          for (const direction of new Set(rows.map((row) => row.direction))) {
+          const children = await cashuDb.paymentHistory
+            .where("parentQuote")
+            .equals(quote)
+            .toArray();
+          if ((await cashuDb.proofs.where("quote").equals(quote).count()) > 0) {
+            return true;
+          }
+          for (const row of rows) {
+            if (children.some((child) => child.mint === row.mint)) continue;
             const table =
-              direction === "mint" ? cashuDb.mintQuotes : cashuDb.meltQuotes;
-            await table.delete(quote);
+              row.direction === "mint"
+                ? cashuDb.mintQuotes
+                : cashuDb.meltQuotes;
+            await table.delete([row.mint ?? "", quote]);
           }
           return true;
         }
@@ -495,13 +520,10 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       return removed;
     },
     async setPaymentPaid(
-      quote: string,
+      ref: QuoteRef,
       updates?: { amount?: number; mintQuote?: any; meltQuote?: any }
     ) {
-      const rows = await cashuDb.paymentHistory
-        .where("quote")
-        .equals(quote)
-        .toArray();
+      const rows = await this.storedPayments(ref);
       const row = rows.find((payment) => !payment.parentQuote) || rows[0];
       if (!row) return;
       const paidDate = currentDateStr();
@@ -521,12 +543,12 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
           );
           if (updates?.mintQuote) {
             await cashuDb.mintQuotes.put(
-              normalizeMintQuote(updates.mintQuote, row.method)
+              normalizeMintQuote(updates.mintQuote, row.method, row.mint)
             );
           }
           if (updates?.meltQuote) {
             await cashuDb.meltQuotes.put(
-              normalizeMeltQuote(updates.meltQuote, row.method)
+              normalizeMeltQuote(updates.meltQuote, row.method, row.mint)
             );
           }
         }
@@ -534,16 +556,24 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       await this.refreshFromDexie();
       return paidDate;
     },
-    async upsertMintQuote(quote: Record<string, any>, method: QuoteMethod) {
-      await cashuDb.mintQuotes.put(normalizeMintQuote(quote, method));
+    async upsertMintQuote(
+      quote: Record<string, any>,
+      method: QuoteMethod,
+      mint: string
+    ) {
+      await cashuDb.mintQuotes.put(normalizeMintQuote(quote, method, mint));
       await this.refreshFromDexie();
     },
-    async upsertMeltQuote(quote: Record<string, any>, method: QuoteMethod) {
-      await cashuDb.meltQuotes.put(normalizeMeltQuote(quote, method));
+    async upsertMeltQuote(
+      quote: Record<string, any>,
+      method: QuoteMethod,
+      mint: string
+    ) {
+      await cashuDb.meltQuotes.put(normalizeMeltQuote(quote, method, mint));
       await this.refreshFromDexie();
     },
-    findPaymentByQuote(quote: string) {
-      return this.invoiceHistory.find((payment) => payment.quote === quote);
+    findPaymentByQuote(ref: QuoteRef) {
+      return this.invoiceHistory.find((payment) => sameQuote(payment, ref));
     },
     /**
      * Delete the oldest paid payments beyond `maxHistory`, then delete quote
@@ -557,7 +587,7 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
       maxHistory = 200,
       keepQuotes: Iterable<string> = []
     ) {
-      const keep = new Set(keepQuotes);
+      const queued = new Set(keepQuotes);
       await cashuDb.transaction(
         "rw",
         [
@@ -578,22 +608,27 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
           const deleteIds = new Set(deleteRows.map((row) => row.id));
           await cashuDb.paymentHistory.bulkDelete([...deleteIds]);
           const settled = new Set<string>();
+          const keep = new Set<string>();
           for (const payment of payments) {
             const target = deleteIds.has(payment.id) ? settled : keep;
-            target.add(payment.quote);
-            if (payment.parentQuote) target.add(payment.parentQuote);
+            target.add(quoteKey(payment));
+            if (payment.parentQuote) {
+              target.add(
+                quoteKey({ mint: payment.mint, quote: payment.parentQuote })
+              );
+            }
           }
           const isOrphan = (quote: MintQuoteRow | MeltQuoteRow) =>
-            !keep.has(quote.quote);
+            !keep.has(quoteKey(quote)) && !queued.has(quote.quote);
           const mintQuotes = (await cashuDb.mintQuotes.toArray()).filter(
             (quote) =>
               isOrphan(quote) &&
-              isFinalMintQuote(quote, settled.has(quote.quote))
+              isFinalMintQuote(quote, settled.has(quoteKey(quote)))
           );
           const meltQuotes = (await cashuDb.meltQuotes.toArray()).filter(
             (quote) =>
               isOrphan(quote) &&
-              (settled.has(quote.quote) ||
+              (settled.has(quoteKey(quote)) ||
                 quote.state === MeltQuoteState.PAID ||
                 quote.state === MeltQuoteState.UNPAID)
           );
@@ -608,13 +643,13 @@ export const usePaymentHistoryStore = defineStore("paymentHistory", {
           );
           await cashuDb.mintQuotes.bulkDelete(
             mintQuotes
-              .map((quote) => quote.quote)
-              .filter((id) => !reservedFor.has(id))
+              .filter(({ quote }) => !reservedFor.has(quote))
+              .map(({ mint, quote }) => [mint, quote])
           );
           await cashuDb.meltQuotes.bulkDelete(
             meltQuotes
-              .map((quote) => quote.quote)
-              .filter((id) => !reservedFor.has(id))
+              .filter(({ quote }) => !reservedFor.has(quote))
+              .map(({ mint, quote }) => [mint, quote])
           );
         }
       );

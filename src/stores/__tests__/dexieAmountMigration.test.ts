@@ -56,7 +56,7 @@ describe("CashuDexie amount migration", () => {
     await migratedDb.open();
 
     expect((await migratedDb.proofs.get("proof-secret"))?.amount).toBe(8);
-    expect(await migratedDb.meltQuotes.get("melt-quote")).toEqual(
+    expect(await migratedDb.meltQuotes.get(["", "melt-quote"])).toEqual(
       expect.objectContaining({
         amount: 100,
         fee_reserve: 5,

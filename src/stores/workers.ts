@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { useWalletStore } from "src/stores/wallet";
+import type { QuoteRef } from "src/js/quote-ref";
 export const useWorkersStore = defineStore("workers", {
   state: () => {
     return {
@@ -19,7 +20,7 @@ export const useWorkersStore = defineStore("workers", {
         this.invoiceWorkerRunning = false;
       }
     },
-    invoiceCheckWorker: async function (quote: string) {
+    invoiceCheckWorker: async function (quote: QuoteRef) {
       const walletStore = useWalletStore();
       let nInterval = 0;
       this.clearAllWorkers();

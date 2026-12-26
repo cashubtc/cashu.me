@@ -571,7 +571,7 @@ describe("wallet store", () => {
       "https://mint-a.example",
       "sat"
     );
-    wallet.updateOutgoingInvoiceInHistory(quote, {
+    wallet.updateOutgoingInvoiceInHistory(quote, "https://mint-a.example", {
       status: "paid",
       amount: -99,
     });
@@ -594,7 +594,9 @@ describe("wallet store", () => {
       "https://mint-a.example",
       "sat"
     );
-    expect(await cashuDb.meltQuotes.get("failed-melt-q")).toBeDefined();
+    expect(
+      await cashuDb.meltQuotes.get(["https://mint-a.example", "failed-melt-q"])
+    ).toBeDefined();
     vi.spyOn(wallet, "mintWallet").mockResolvedValue({
       mint: { checkMeltQuoteBolt11: vi.fn(async () => quote) },
       unit: "sat",
@@ -1046,14 +1048,14 @@ describe("wallet store", () => {
 
     expect(
       h.transactionWorkerStore.addBolt12OfferToChecker
-    ).toHaveBeenCalledWith("bolt12-q");
+    ).toHaveBeenCalledWith(expect.objectContaining({ quote: "bolt12-q" }));
     expect(websocket.connection.createSubscription).toHaveBeenCalledWith(
       { kind: "bolt12_mint_quote", filters: ["bolt12-q"] },
       expect.any(Function),
       expect.any(Function)
     );
     expect(wallet.checkOfferAndMintBolt12).toHaveBeenCalledWith(
-      "bolt12-q",
+      expect.objectContaining({ quote: "bolt12-q" }),
       true,
       true
     );
@@ -1134,14 +1136,17 @@ describe("wallet store", () => {
 
     expect(
       h.transactionWorkerStore.addOnchainQuoteToChecker
-    ).toHaveBeenCalledWith("onchain-q", true);
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({ quote: "onchain-q" }),
+      true
+    );
     expect(websocket.connection.createSubscription).toHaveBeenCalledWith(
       { kind: "onchain_mint_quote", filters: ["onchain-q"] },
       expect.any(Function),
       expect.any(Function)
     );
     expect(wallet.checkOnchainAndMint).toHaveBeenCalledWith(
-      "onchain-q",
+      expect.objectContaining({ quote: "onchain-q" }),
       true,
       true
     );
@@ -1887,7 +1892,10 @@ describe("wallet store", () => {
     expect(wallet.invoiceHistory[0].meltOutputData).toEqual([]);
     expect(
       h.transactionWorkerStore.removeOutgoingInvoiceFromChecker
-    ).toHaveBeenCalledWith("bolt11-melt-q");
+    ).toHaveBeenCalledWith({
+      quote: "bolt11-melt-q",
+      mint: "https://mint-a.example",
+    });
   });
 
   it("keeps the mutex during normal melts and only releases when requested", async () => {

@@ -11,7 +11,7 @@ import {
   LegacyInvoiceHistory,
   usePaymentHistoryStore,
 } from "./paymentHistory";
-import { cashuDb } from "./dexie";
+import { addMintToPaymentId, addMintToQuotes, cashuDb } from "./dexie";
 import { useTransactionWorkerStore } from "src/stores/transactionWorker";
 import { deserializeProofs, JSONInt } from "@cashu/cashu-ts";
 import { normalizeCashuQuoteAmounts } from "src/js/cashu-amount";
@@ -46,20 +46,34 @@ export const useStorageStore = defineStore("storage", {
         notifyError("Unrecognized Backup Format!");
       } else {
         const keys = Object.keys(backup);
+        // Older backups have quotes without their mint; their payments know it.
+        const payments = parseBackupTable(
+          backup["cashu.dexie.db.paymentHistory"] ?? "[]"
+        );
         for (const key of keys) {
           // we treat some keys differently *magic*
           if (key === "cashu.dexie.db.proofs") {
             const proofs = deserializeProofs(backup[key]);
             await proofsStore.addProofs(proofs);
           } else if (key === "cashu.dexie.db.paymentHistory") {
-            await cashuDb.paymentHistory.bulkPut(parseBackupTable(backup[key]));
+            await cashuDb.paymentHistory.bulkPut(
+              payments.map(addMintToPaymentId)
+            );
           } else if (key === "cashu.dexie.db.mintQuotes") {
             await cashuDb.mintQuotes.bulkPut(
-              parseBackupTable(backup[key]).map(normalizeCashuQuoteAmounts)
+              addMintToQuotes(
+                parseBackupTable(backup[key]).map(normalizeCashuQuoteAmounts),
+                payments,
+                "mint"
+              )
             );
           } else if (key === "cashu.dexie.db.meltQuotes") {
             await cashuDb.meltQuotes.bulkPut(
-              parseBackupTable(backup[key]).map(normalizeCashuQuoteAmounts)
+              addMintToQuotes(
+                parseBackupTable(backup[key]).map(normalizeCashuQuoteAmounts),
+                payments,
+                "melt"
+              )
             );
           } else if (key === "cashu.dexie.db.ecashHistory") {
             await cashuDb.ecashHistory.bulkPut(parseBackupTable(backup[key]));

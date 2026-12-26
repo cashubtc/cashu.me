@@ -17,6 +17,7 @@ import { PaymentMethod } from "src/stores/walletTypes";
 import { usePriceStore } from "./price";
 import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
 import { createSubpaymentHistoryQuote } from "src/js/invoice-history";
+import { sameQuote, type QuoteRef } from "src/js/quote-ref";
 import { usePaymentHistoryStore } from "./paymentHistory";
 import { useTransactionWorkerStore } from "src/stores/transactionWorker";
 
@@ -93,7 +94,7 @@ export async function requestMintBolt12(
 
 export async function mintOnPaidBolt12(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   verbose = true,
   kickOffInvoiceChecker = true,
   hideInvoiceDetailsOnMint = true
@@ -108,15 +109,15 @@ export async function mintOnPaidBolt12(
 
 export async function checkOfferAndMintBolt12(
   this: any,
-  quoteId: string,
+  ref: QuoteRef,
   verbose = true,
   hideInvoiceDetailsOnMint = true
 ) {
   const uIStore = useUiStore();
   const proofsStore = useProofsStore();
   const mintStore = useMintsStore();
-  const invoice = this.invoiceHistory.find(
-    (i: InvoiceHistory) => i.quote === quoteId
+  const invoice = this.invoiceHistory.find((i: InvoiceHistory) =>
+    sameQuote(i, ref)
   );
   if (!invoice) throw new Error("offer not found");
 
@@ -139,7 +140,7 @@ export async function checkOfferAndMintBolt12(
     uIStore.unlockMutex();
   }
   try {
-    const updated = await mintWallet.checkMintQuoteBolt12(quoteId);
+    const updated = await mintWallet.checkMintQuoteBolt12(invoice.quote);
 
     const paid = cashuAmountToNumber(updated.amount_paid);
     const issued = cashuAmountToNumber(updated.amount_issued);
@@ -165,17 +166,18 @@ export async function checkOfferAndMintBolt12(
     await proofsStore.addProofs(proofs);
 
     // Get the melt quote again with the mint so we can persist the updated state
-    const meltQuoteAfterMint = await mintWallet.checkMintQuoteBolt12(quoteId);
+    const meltQuoteAfterMint = await mintWallet.checkMintQuoteBolt12(
+      invoice.quote
+    );
     const normalizedMintQuote = normalizeMintQuote(meltQuoteAfterMint);
     invoice.mintQuote = normalizedMintQuote;
     const paymentHistoryStore = usePaymentHistoryStore();
     await paymentHistoryStore.upsertMintQuote(
       normalizedMintQuote,
-      PaymentMethod.Bolt12
+      PaymentMethod.Bolt12,
+      invoice.mint
     );
-    if (
-      paymentHistoryStore.paymentHistory.some((p) => p.quote === invoice.quote)
-    ) {
+    if (paymentHistoryStore.paymentHistory.some((p) => sameQuote(p, invoice))) {
       this.syncPaymentHistoryCache?.();
     }
 
@@ -196,7 +198,7 @@ export async function checkOfferAndMintBolt12(
       });
     } else {
       // First payment: update the original offer entry
-      await this.setInvoicePaid(invoice.quote, {
+      await this.setInvoicePaid(invoice, {
         amount: delta,
         mintQuote: normalizedMintQuote,
       });
@@ -329,7 +331,7 @@ export async function meltBolt12(
 
 export async function checkOutgoingInvoiceBolt12(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   verbose = true
 ) {
   return this.checkOutgoingInvoiceGeneric(

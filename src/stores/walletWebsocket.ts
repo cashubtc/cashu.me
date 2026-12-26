@@ -4,6 +4,7 @@ import { useWorkersStore } from "./workers";
 import { useUiStore } from "src/stores/ui";
 import { useMintsStore } from "src/stores/mints";
 import { notifySuccess, notifyApiError } from "src/js/notify";
+import { sameQuote, type QuoteRef } from "src/js/quote-ref";
 import type {
   MintQuoteBolt11Response,
   MintQuoteBolt12Response,
@@ -24,10 +25,9 @@ type MintQuotePaidResponse =
 type MintOnPaidConfig = {
   command: string;
   oneShot: boolean;
-  addToChecker: (quoteId: string) => void;
+  addToChecker: (quote: QuoteRef) => void;
   onPaid: (
     walletStore: any,
-    quoteId: string,
     invoice: any,
     verbose: boolean,
     hideInvoiceDetailsOnMint: boolean
@@ -38,25 +38,24 @@ const mintOnPaidConfigs: Record<IncomingMintMethod, MintOnPaidConfig> = {
   [PaymentMethod.Bolt11]: {
     command: "bolt11_mint_quote",
     oneShot: true,
-    addToChecker: (quoteId: string) =>
-      useTransactionWorkerStore().addInvoiceToChecker(quoteId),
-    onPaid: async (walletStore: any, _quoteId, invoice) =>
+    addToChecker: (quote) =>
+      useTransactionWorkerStore().addInvoiceToChecker(quote),
+    onPaid: async (walletStore: any, invoice) =>
       walletStore.mintBolt11(invoice, false),
   },
   [PaymentMethod.Bolt12]: {
     command: "bolt12_mint_quote",
     oneShot: false,
-    addToChecker: (quoteId: string) =>
-      useTransactionWorkerStore().addBolt12OfferToChecker(quoteId),
+    addToChecker: (quote) =>
+      useTransactionWorkerStore().addBolt12OfferToChecker(quote),
     onPaid: async (
       walletStore: any,
-      quoteId,
-      _invoice,
+      invoice,
       verbose,
       hideInvoiceDetailsOnMint
     ) =>
       walletStore.checkOfferAndMintBolt12(
-        quoteId,
+        invoice,
         verbose,
         hideInvoiceDetailsOnMint
       ),
@@ -64,17 +63,16 @@ const mintOnPaidConfigs: Record<IncomingMintMethod, MintOnPaidConfig> = {
   [PaymentMethod.Onchain]: {
     command: "onchain_mint_quote",
     oneShot: false,
-    addToChecker: (quoteId: string) =>
-      useTransactionWorkerStore().addOnchainQuoteToChecker(quoteId, true),
+    addToChecker: (quote) =>
+      useTransactionWorkerStore().addOnchainQuoteToChecker(quote, true),
     onPaid: async (
       walletStore: any,
-      quoteId,
-      _invoice,
+      invoice,
       verbose,
       hideInvoiceDetailsOnMint
     ) =>
       walletStore.checkOnchainAndMint(
-        quoteId,
+        invoice,
         verbose,
         hideInvoiceDetailsOnMint
       ),
@@ -137,7 +135,7 @@ async function subscribeMintQuotePaid(
 
 export async function mintOnPaidGeneric(
   this: any,
-  quoteId: string,
+  ref: QuoteRef,
   {
     type,
     verbose = true,
@@ -161,22 +159,23 @@ export async function mintOnPaidGeneric(
   }
 
   // 2. Find Invoice/Offer
-  const invoice = this.invoiceHistory.find((i: any) => i.quote === quoteId);
+  const invoice = this.invoiceHistory.find((i: any) => sameQuote(i, ref));
   if (!invoice) {
     throw new Error("invoice not found");
   }
+  const quoteId: string = invoice.quote;
   const config = mintOnPaidConfigs[type];
 
   // 3. Fallback: Add to Background Checker
   if (kickOffInvoiceChecker) {
     if (useSettingsStore().periodicallyCheckIncomingInvoices) {
       console.log(`Adding quote ${quoteId} to long-polling checker.`);
-      config.addToChecker(quoteId);
+      config.addToChecker(invoice);
     } else if (useSettingsStore().checkIncomingInvoices) {
       // Legacy worker support
       console.log(`Adding quote ${quoteId} to old worker checker.`);
       if (type === PaymentMethod.Bolt11) {
-        useWorkersStore().invoiceCheckWorker(quoteId);
+        useWorkersStore().invoiceCheckWorker(invoice);
       }
       // Bolt12 not supported in legacy worker
     }
@@ -239,7 +238,6 @@ export async function mintOnPaidGeneric(
       try {
         const proofs = await config.onPaid(
           this,
-          quoteId,
           invoice,
           verbose,
           hideInvoiceDetailsOnMint

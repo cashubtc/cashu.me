@@ -1,6 +1,7 @@
 export type InvoiceWithParentQuote = {
   quote?: string;
   parentQuote?: string;
+  mint?: string;
 };
 
 function randomId(): string {
@@ -23,8 +24,12 @@ export function createSubpaymentHistoryQuote(): string {
   return `subpayment:${randomId()}`;
 }
 
-export function mintQuoteForHistoryInvoice(
-  invoice: InvoiceWithParentQuote
-): string {
-  return invoice.parentQuote || invoice.quote || "";
+export function mintQuoteForHistoryInvoice(invoice: InvoiceWithParentQuote): {
+  quote: string;
+  mint?: string;
+} {
+  return {
+    quote: invoice.parentQuote || invoice.quote || "",
+    mint: invoice.mint,
+  };
 }

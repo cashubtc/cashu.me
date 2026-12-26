@@ -748,7 +748,10 @@ export default defineComponent({
 
           this.showCreateInvoiceDialog = false;
           this.showInvoiceDetails = true;
-          await this.mintOnPaidOnchain(mintQuote.quote);
+          await this.mintOnPaidOnchain({
+            quote: mintQuote.quote,
+            mint: wallet.mint.mintUrl,
+          });
         } else if (this.isBolt12) {
           // BOLT12 Flow
           const mintQuote = await this.requestMintBolt12(amount, wallet);
@@ -757,14 +760,20 @@ export default defineComponent({
           this.showInvoiceDetails = true;
 
           // Start listening for payment
-          await this.mintOnPaidBolt12(mintQuote.quote);
+          await this.mintOnPaidBolt12({
+            quote: mintQuote.quote,
+            mint: wallet.mint.mintUrl,
+          });
         } else {
           // BOLT11 Flow
           const mintQuote = await this.requestMintBolt11(amount, wallet);
 
           this.showCreateInvoiceDialog = false;
           this.showInvoiceDetails = true;
-          await this.mintOnPaid(mintQuote.quote);
+          await this.mintOnPaid({
+            quote: mintQuote.quote,
+            mint: wallet.mint.mintUrl,
+          });
         }
       } catch (e) {
         console.log("#### requestMintButton", e);

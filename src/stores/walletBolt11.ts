@@ -28,6 +28,7 @@ import { PaymentMethod } from "src/stores/walletTypes";
 import { ensurePaymentMethodMintActive } from "src/js/mint-payment-methods";
 import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
 import { usePaymentHistoryStore } from "./paymentHistory";
+import { sameQuote, type QuoteRef } from "src/js/quote-ref";
 
 // These actions are implemented as regular functions that rely on dynamic `this`
 // when attached to the Pinia store (wallet.ts assigns them to actions).
@@ -125,11 +126,10 @@ export async function mintBolt11(
     const paymentHistoryStore = usePaymentHistoryStore();
     await paymentHistoryStore.upsertMintQuote(
       invoice.mintQuote,
-      PaymentMethod.Bolt11
+      PaymentMethod.Bolt11,
+      invoice.mint
     );
-    if (
-      paymentHistoryStore.paymentHistory.some((p) => p.quote === invoice.quote)
-    ) {
+    if (paymentHistoryStore.paymentHistory.some((p) => sameQuote(p, invoice))) {
       this.syncPaymentHistoryCache?.();
     }
     console.log("### mintBolt11(): mintQuote", mintQuote);
@@ -161,8 +161,8 @@ export async function mintBolt11(
     await proofsStore.addProofs(proofs);
 
     // update UI
-    await this.setInvoicePaid(invoice.quote);
-    useTransactionWorkerStore().removeInvoiceFromChecker(invoice.quote);
+    await this.setInvoicePaid(invoice);
+    useTransactionWorkerStore().removeInvoiceFromChecker(invoice);
 
     return proofs;
   } catch (error: any) {
@@ -295,14 +295,14 @@ export async function meltBolt11(
 
 export async function checkInvoiceBolt11(
   this: any,
-  quote: string,
+  ref: QuoteRef,
   verbose = true,
   hideInvoiceDetailsOnMint = true
 ) {
   const uIStore = useUiStore();
   const mintStore = useMintsStore();
-  const invoice = this.invoiceHistory.find(
-    (i: InvoiceHistory) => i.quote === quote
+  const invoice = this.invoiceHistory.find((i: InvoiceHistory) =>
+    sameQuote(i, ref)
   );
   if (!invoice) {
     throw new Error("invoice not found");
@@ -314,9 +314,9 @@ export async function checkInvoiceBolt11(
   }
   try {
     // check the state first
-    const state = (await mintWallet.checkMintQuoteBolt11(quote)).state;
+    const state = (await mintWallet.checkMintQuoteBolt11(invoice.quote)).state;
     if (state == MintQuoteState.ISSUED) {
-      await this.setInvoicePaid(quote);
+      await this.setInvoicePaid(invoice);
       return;
     }
     if (state != MintQuoteState.PAID) {
@@ -347,7 +347,7 @@ export async function checkInvoiceBolt11(
 
 export async function checkOutgoingInvoiceBolt11(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   verbose = true
 ) {
   return this.checkOutgoingInvoiceGeneric(
@@ -360,7 +360,7 @@ export async function checkOutgoingInvoiceBolt11(
 
 export async function mintOnPaidBolt11(
   this: any,
-  quote: string,
+  quote: QuoteRef,
   verbose = true,
   kickOffInvoiceChecker = true,
   hideInvoiceDetailsOnMint = true
