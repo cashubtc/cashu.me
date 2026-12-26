@@ -291,6 +291,7 @@ import { defineComponent } from "vue";
 import { MintInfo } from "@cashu/cashu-ts";
 import { useSendTokensStore } from "src/stores/sendTokensStore";
 import { toPaymentRequest } from "src/stores/payment-request";
+import { lockedSendRecorded } from "src/js/locked-send-journal";
 import { sumProofAmounts } from "src/js/proofs";
 import { useWalletStore } from "src/stores/wallet";
 import { type MutexPriority, useUiStore } from "src/stores/ui";
@@ -650,6 +651,7 @@ export default defineComponent({
       // not stop the payment from being delivered.
       try {
         (historyToken as any).id = await this.addPendingToken(historyToken);
+        lockedSendRecorded(sendProofs);
       } catch (error: any) {
         notifyApiError(
           error,
@@ -697,6 +699,7 @@ export default defineComponent({
           (historyToken as any).id = await this.addPendingToken(
             historyToken as any
           );
+          lockedSendRecorded(sendProofs);
         } catch (error: any) {
           savedToHistory = false;
           notifyApiError(

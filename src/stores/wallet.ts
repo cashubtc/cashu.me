@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { currentDateStr } from "src/js/utils";
+import { recoverLockedSends, swapLocked } from "src/js/locked-send-journal";
 import { useMintsStore, WalletProof, MintClass, StoredMint } from "./mints";
 import { useLocalStorage } from "@vueuse/core";
 import { useProofsStore } from "./proofs";
@@ -639,6 +640,15 @@ export const useWalletStore = defineStore("wallet", {
       );
       return cashuAmountOrZero(wallet.getFeesForProofs(proofs));
     },
+    recoverLockedSends: async function () {
+      const uiStore = useUiStore();
+      await uiStore.lockMutex();
+      try {
+        await recoverLockedSends((mint, unit) => this.mintWallet(mint, unit));
+      } finally {
+        uiStore.unlockMutex();
+      }
+    },
     sendToLock: async function (
       proofs: WalletProof[],
       wallet: Wallet,
@@ -658,11 +668,15 @@ export const useWalletStore = defineStore("wallet", {
         );
         const { keep: keepProofs, send: sendProofs } =
           await this.retryOnceOnRecoverableError(wallet.keysetId, async () =>
-            wallet.ops
-              .send(amount, toProofs(proofsToSend))
-              .keyset(wallet.keysetId)
-              .asLocked({ pubkey: receiverPubkey })
-              .run()
+            swapLocked(
+              wallet,
+              await wallet.ops
+                .send(amount, toProofs(proofsToSend))
+                .keyset(wallet.keysetId)
+                .asLocked({ pubkey: receiverPubkey })
+                .prepare(),
+              amount
+            )
           );
         const proofsStore = useProofsStore();
         await proofsStore.removeProofs(proofsToSend);
@@ -720,8 +734,13 @@ export const useWalletStore = defineStore("wallet", {
               .sendToRequest(request, spendableProofs, amount)
               .keyset(wallet.keysetId)
               .proofsWeHave(spendableProofs);
+            if (!request.nut10) return builder.asDeterministic().run();
             // A locked request fixes its own send outputs.
-            return (request.nut10 ? builder : builder.asDeterministic()).run();
+            return swapLocked(
+              wallet,
+              await builder.prepare(),
+              amount ?? cashuAmountOrZero(request.amount)
+            );
           }
         );
         // keep mixes fresh proofs with un-selected passthrough proofs.

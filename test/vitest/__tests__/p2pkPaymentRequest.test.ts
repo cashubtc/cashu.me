@@ -8,6 +8,12 @@ vi.mock("vue-i18n", async (importOriginal) => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
+// The record of a locked swap has its own tests.
+vi.mock("src/js/locked-send-journal", () => ({
+  recoverLockedSends: vi.fn(),
+  swapLocked: vi.fn((wallet, preview) => wallet.completeSwap(preview)),
+}));
+
 import { useWalletStore } from "src/stores/wallet";
 import { useProofsStore } from "src/stores/proofs";
 
@@ -23,7 +29,7 @@ describe("walletStore.sendToLock pubkey normalization", () => {
     ] as any[];
     const sendProofs = [{ id: "ks1", amount: 21, secret: "s2", C: "c2" }];
     const asLocked = vi.fn().mockReturnValue({
-      run: vi.fn().mockResolvedValue({ keep: [], send: sendProofs }),
+      prepare: vi.fn().mockResolvedValue({}),
     });
     const keyset = vi.fn().mockReturnValue({ asLocked });
     const mockWallet = {
@@ -33,6 +39,7 @@ describe("walletStore.sendToLock pubkey normalization", () => {
       ops: {
         send: vi.fn().mockReturnValue({ keyset }),
       },
+      completeSwap: vi.fn().mockResolvedValue({ keep: [], send: sendProofs }),
     } as any;
     wallet.spendableProofs = vi.fn().mockReturnValue(walletProofs);
     wallet.coinSelect = vi.fn().mockReturnValue(walletProofs);
@@ -83,10 +90,12 @@ describe("walletStore.sendToRequest", () => {
         run: vi.fn().mockResolvedValue({ keep: [], send: exactMatch }),
       })),
       run: vi.fn().mockResolvedValue({ keep, send }),
+      prepare: vi.fn().mockResolvedValue({}),
     };
     const mockWallet = {
       keysetId: "ks1",
       ops: { sendToRequest: vi.fn(() => builder) },
+      completeSwap: vi.fn().mockResolvedValue({ keep, send }),
     } as any;
     wallet.spendableProofs = vi.fn().mockReturnValue(walletProofs);
     proofs.removeProofs = vi.fn().mockResolvedValue(undefined);
@@ -150,5 +159,6 @@ describe("walletStore.sendToRequest", () => {
     );
     expect(builder.asDeterministic).not.toHaveBeenCalled();
     expect(builder.offlineExactOnly).not.toHaveBeenCalled();
+    expect(builder.run).not.toHaveBeenCalled();
   });
 });
