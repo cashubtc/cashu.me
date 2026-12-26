@@ -1,4 +1,5 @@
 import { boot } from "quasar/wrappers";
+import { watch } from "vue";
 import { createI18n } from "vue-i18n";
 import messages from "src/i18n";
 
@@ -15,4 +16,14 @@ export const i18n = createI18n({
 
 export default boot(async ({ app }) => {
   app.use(i18n);
+  // Marks Hindi and Marathi for the letter-spacing rule in app.scss
+  watch(
+    () => i18n.global.locale,
+    (locale) =>
+      document.documentElement.toggleAttribute(
+        "data-devanagari",
+        /^(hi|mr)/.test(locale)
+      ),
+    { immediate: true }
+  );
 });
