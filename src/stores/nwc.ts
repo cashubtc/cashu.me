@@ -15,6 +15,7 @@ import { useProofsStore } from "./proofs";
 import { notifyWarning } from "../js/notify";
 import { useNostrStore } from "./nostr";
 import { decode as decodeBolt11 } from "light-bolt11-decoder";
+import { assertBolt11MeltQuoteAmount } from "src/js/bolt11";
 
 type NWCConnection = {
   walletPublicKey: string;
@@ -132,6 +133,20 @@ export const useNWCStore = defineStore("nwc", {
         return {
           result_type: nwcCommand.method,
           error: { code: "INTERNAL", message: "Invalid invoice" },
+        } as NWCError;
+      }
+      try {
+        assertBolt11MeltQuoteAmount(
+          walletStore.payInvoiceData.meltQuote.response,
+          invoice,
+          { amountMsat, requireAmount: true }
+        );
+      } catch (error) {
+        console.log("### invalid melt quote", error);
+        notifyWarning("NWC: Mint returned an invalid melt quote");
+        return {
+          result_type: nwcCommand.method,
+          error: { code: "INTERNAL", message: "Invalid melt quote" },
         } as NWCError;
       }
       // expect that the melt quote was requested
