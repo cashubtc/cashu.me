@@ -16,6 +16,18 @@ import { useSettingsStore } from "./settings";
 
 export type MutexPriority = "foreground" | "normal" | "background";
 
+const isoCurrencyCodes = new Set<string>(
+  (() => {
+    try {
+      return (Intl as any)
+        .supportedValuesOf("currency")
+        .map((c: string) => c.toLowerCase());
+    } catch {
+      return [];
+    }
+  })()
+);
+
 type MutexWaiter = {
   priority: MutexPriority;
   resolve: () => void;
@@ -167,6 +179,17 @@ export const useUiStore = defineStore("ui", {
       if (useUiStore().hideBalance && !showBalance) {
         return "****";
       }
+      if (
+        currency !== "sat" &&
+        currency !== "msat" &&
+        currency !== "usd" &&
+        currency !== "eur" &&
+        !isoCurrencyCodes.has(currency.toLowerCase())
+      ) {
+        return `${new Intl.NumberFormat(navigator.language).format(
+          value
+        )} ${currency.toUpperCase()}`;
+      }
       if (typeof value === "bigint") {
         return formatBigIntCurrency(
           value,
@@ -185,14 +208,10 @@ export const useUiStore = defineStore("ui", {
           currency: currency,
         }).format(value);
       } catch {
-        return (
-          new Intl.NumberFormat(navigator.language).format(value) +
-          " " +
-          String(currency)
-        );
+        return `${new Intl.NumberFormat(navigator.language).format(
+          value
+        )} ${String(currency).toUpperCase()}`;
       }
-      // + " " +
-      // currency.toUpperCase()
     },
     toggleDebugConsole() {
       this.showDebugConsole = !this.showDebugConsole;

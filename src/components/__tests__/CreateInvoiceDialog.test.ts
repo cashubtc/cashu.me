@@ -42,6 +42,40 @@ describe("CreateInvoiceDialog", () => {
     stores.notifyError.mockClear();
   });
 
+  it.each([
+    [0, false],
+    [9, false],
+    [10, true],
+    [20, true],
+    [21, false],
+  ])("checks custom mint limits for amount %s", (amount, expected) => {
+    expect(
+      CreateInvoiceDialog.computed.canCreate.call({
+        isCustom: true,
+        customMethod: "custom_method",
+        activeUnit: "tst",
+        invoiceData: { amount },
+        activeUnitCurrencyMultiplyer: 1,
+        activeMint: {
+          info: {
+            nuts: {
+              4: {
+                methods: [
+                  {
+                    method: "custom_method",
+                    unit: "tst",
+                    min_amount: 10,
+                    max_amount: 20,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      })
+    ).toBe(expected);
+  });
+
   it("uses the amount-first flow when showing the Lightning address is disabled", () => {
     const showNpubCashPreview =
       CreateInvoiceDialog.computed.showNpubCashPreview;
