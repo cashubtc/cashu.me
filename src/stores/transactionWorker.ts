@@ -20,6 +20,11 @@ import {
 import { useProofsStore } from "src/stores/proofs";
 import { useUiStore } from "src/stores/ui";
 import { currentDateStr } from "src/js/utils";
+import {
+  mintJournaled,
+  pendingIssuance,
+  recoverIssuedQuote,
+} from "src/js/issuance-journal";
 import { createSubpaymentHistoryQuote } from "src/js/invoice-history";
 
 type IncomingPaymentMethod =
@@ -931,6 +936,17 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
           job.method === PaymentMethod.Bolt11 &&
           response.state === MintQuoteState.ISSUED
         ) {
+          const { quote } = entry.queueEntry;
+          if (pendingIssuance(job.mintUrl, quote).length > 0) {
+            // Settles the invoice, after making up for a lost response.
+            try {
+              await walletStore.checkInvoiceBolt11(quote, false);
+              this.removeInvoiceFromChecker(quote);
+            } catch {
+              this.markEntryAttempt(entry.queueEntry, now);
+            }
+            continue;
+          }
           await walletStore.setInvoicePaid(entry.queueEntry.quote, {
             mintQuote: response,
           });
@@ -979,7 +995,6 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
       if (!mint) throw new Error("mint not found");
 
       const uiStore = useUiStore();
-      let proofs: any[] = [];
       const entriesToMint: MintableQuote[] = [];
       const issuedEntries: MintableQuote[] = [];
       const notMintableEntries: MintableQuote[] = [];
@@ -1024,29 +1039,40 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         }
 
         if (entriesToMint.length > 0) {
-          proofs = await walletStore.retryOnceOnRecoverableError(
+          const mintBatch = async () => {
+            let preview: any;
+            await uiStore.lockMutex("background");
+            try {
+              preview = await mintWallet.prepareBatchMint(
+                method,
+                entriesToMint.map((entry) => ({
+                  amount: entry.mintAmount,
+                  quote: entry.mintQuote,
+                })),
+                {
+                  keysetId: mintWallet.keysetId,
+                  proofsWeHave: mintStore.mintUnitProofs(mint, unit),
+                  ...(signingKeys.length > 0 ? { privkey: signingKeys } : {}),
+                }
+              );
+            } finally {
+              uiStore.unlockMutex();
+            }
+            return await mintWallet.completeBatchMint(preview);
+          };
+          const store = (proofs: any[]) => useProofsStore().addProofs(proofs);
+          await walletStore.retryOnceOnRecoverableError(
             mintWallet.keysetId,
-            async () => {
-              let preview: any;
-              await uiStore.lockMutex("background");
-              try {
-                preview = await mintWallet.prepareBatchMint(
-                  method,
-                  entriesToMint.map((entry) => ({
-                    amount: entry.mintAmount,
-                    quote: entry.mintQuote,
-                  })),
-                  {
-                    keysetId: mintWallet.keysetId,
-                    proofsWeHave: mintStore.mintUnitProofs(mint, unit),
-                    ...(signingKeys.length > 0 ? { privkey: signingKeys } : {}),
-                  }
-                );
-              } finally {
-                uiStore.unlockMutex();
-              }
-              return await mintWallet.completeBatchMint(preview);
-            },
+            async () =>
+              method === PaymentMethod.Bolt11
+                ? await mintJournaled(
+                    mintWallet,
+                    mintUrl,
+                    entriesToMint.map((entry) => entry.queueEntry.quote),
+                    mintBatch,
+                    store
+                  )
+                : await store(await mintBatch()),
             false
           );
         }
@@ -1054,6 +1080,17 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         walletStore.syncPaymentHistoryCache?.();
 
         for (const entry of issuedEntries) {
+          try {
+            await recoverIssuedQuote(
+              mintWallet,
+              mintUrl,
+              entry.queueEntry.quote,
+              (proofs) => useProofsStore().addMissingProofs(proofs)
+            );
+          } catch {
+            this.markEntryAttempt(entry.queueEntry, now);
+            continue;
+          }
           await walletStore.setInvoicePaid(entry.queueEntry.quote, {
             mintQuote: entry.mintQuote,
           });
@@ -1061,9 +1098,6 @@ export const useTransactionWorkerStore = defineStore("transactionWorker", {
         }
         for (const entry of notMintableEntries) {
           this.markEntryAttempt(entry.queueEntry, now);
-        }
-        if (proofs.length > 0) {
-          await useProofsStore().addProofs(proofs);
         }
         if (method === PaymentMethod.Bolt11) {
           for (const entry of entriesToMint) {

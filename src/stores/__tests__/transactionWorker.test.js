@@ -602,6 +602,7 @@ describe("transaction worker", () => {
             state: "PAID",
           }))
         ),
+        on: { countersReserved: () => () => {} },
         prepareBatchMint: vi.fn(async () => ({ preview: true })),
         completeBatchMint: completeBatchMintByMint[mintUrl],
       })),
@@ -649,6 +650,7 @@ describe("transaction worker", () => {
             : unpaidResponse(quote)
         )
       ),
+      on: { countersReserved: () => () => {} },
       prepareBatchMint: vi.fn(async () => ({ preview: true })),
       completeBatchMint: vi.fn(async () => [{ amount: 10, secret: "proof" }]),
     };

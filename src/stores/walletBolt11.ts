@@ -28,6 +28,7 @@ import { PaymentMethod } from "src/stores/walletTypes";
 import { ensurePaymentMethodMintActive } from "src/js/mint-payment-methods";
 import { type AppMeltQuote, normalizeMeltQuote } from "./walletMelt";
 import { usePaymentHistoryStore } from "./paymentHistory";
+import { mintJournaled, recoverIssuedQuote } from "src/js/issuance-journal";
 
 // These actions are implemented as regular functions that rely on dynamic `this`
 // when attached to the Pinia store (wallet.ts assigns them to actions).
@@ -141,24 +142,40 @@ export async function mintBolt11(
           notify(this.t("wallet.notifications.invoice_still_pending"));
         }
         throw new Error("invoice pending.");
-      case MintQuoteState.ISSUED:
-        throw new Error("invoice already issued.");
+      case MintQuoteState.ISSUED: {
+        // Issued before, so the wallet may never have seen the ecash.
+        const recovered = await recoverIssuedQuote(
+          mintWallet,
+          invoice.mint,
+          invoice.quote,
+          (proofs) => proofsStore.addMissingProofs(proofs)
+        );
+        await this.setInvoicePaid(invoice.quote);
+        transactionWorkerStore.removeInvoiceFromChecker(invoice.quote);
+        return recovered;
+      }
       default:
         throw new Error("unknown state.");
     }
     // MintQuoteState must be PAID
     const proofs = await this.retryOnceOnRecoverableError(
       mintWallet.keysetId,
-      async () =>
-        mintWallet.ops
-          .mintBolt11(invoice.amount, invoice.quote)
-          .keyset(mintWallet.keysetId)
-          .asDeterministic()
-          .proofsWeHave(mintStore.mintUnitProofs(mint, invoice.unit))
-          .privkey(invoice.privKey as string)
-          .run()
+      () =>
+        mintJournaled(
+          mintWallet,
+          invoice.mint,
+          [invoice.quote],
+          () =>
+            mintWallet.ops
+              .mintBolt11(invoice.amount, invoice.quote)
+              .keyset(mintWallet.keysetId)
+              .asDeterministic()
+              .proofsWeHave(mintStore.mintUnitProofs(mint, invoice.unit))
+              .privkey(invoice.privKey as string)
+              .run(),
+          (minted) => proofsStore.addProofs(minted)
+        )
     );
-    await proofsStore.addProofs(proofs);
 
     // update UI
     await this.setInvoicePaid(invoice.quote);
@@ -316,8 +333,7 @@ export async function checkInvoiceBolt11(
     // check the state first
     const state = (await mintWallet.checkMintQuoteBolt11(quote)).state;
     if (state == MintQuoteState.ISSUED) {
-      await this.setInvoicePaid(quote);
-      return;
+      return await this.mintBolt11(invoice, verbose);
     }
     if (state != MintQuoteState.PAID) {
       console.log("### mintQuote not paid yet");
