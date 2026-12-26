@@ -1,11 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bitcoinUriAmount,
   onchainDepositAmountError,
   onchainDepositQrValue,
   onchainDepositAmountInBaseUnits,
   onchainAddressExplorerUrl,
+  fetchTxMetadata,
 } from "src/js/onchain";
+
+afterEach(vi.restoreAllMocks);
+
+it.each([
+  { block: 100, tip: null, target: 3, confirmations: 1, confirmed: false },
+  { block: 100, tip: null, target: 1, confirmations: 1, confirmed: true },
+  { block: 100, tip: 101, target: 3, confirmations: 2, confirmed: false },
+  { block: undefined, tip: 101, target: 1, confirmations: 0, confirmed: false },
+])(
+  "fetchTxMetadata with block $block, tip $tip and threshold $target",
+  async ({ block, tip, target, ...expected }) => {
+    const status = { confirmed: true, block_height: block };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ status }))
+      .mockResolvedValue(tip === null ? Response.error() : Response.json(tip));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(await fetchTxMetadata("example-tx", target)).toMatchObject(expected);
+  }
+);
 
 describe("onchainAddressExplorerUrl", () => {
   it("returns the mainnet Mempool address page", () => {
