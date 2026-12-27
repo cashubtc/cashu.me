@@ -1,6 +1,8 @@
 import { test, describe, expect, vi } from "vitest";
 import {
+  Amount,
   decodePaymentRequest,
+  getEncodedToken,
   PaymentRequest,
   PaymentRequestTransportType,
 } from "@cashu/cashu-ts";
@@ -159,6 +161,28 @@ describe("nostrStore.parseMessageForEcash with a payment payload", () => {
     expect(check).not.toHaveBeenCalled();
     expect(autoReceive).toHaveBeenCalled();
     expect(notifyWarning).not.toHaveBeenCalled();
+  });
+
+  test("receives a plain Cashu token embedded in a message", async () => {
+    const token = getEncodedToken({
+      mint: "https://mint.example",
+      unit: "sat",
+      proofs: [
+        {
+          id: "009a1f293253e41e",
+          amount: Amount.from(21),
+          secret: "fixture",
+          C,
+        },
+      ],
+    });
+    const nostr = useNostrStore();
+    const addPending = vi
+      .spyOn(nostr, "addPendingTokenToHistory")
+      .mockResolvedValue("history-id");
+    await nostr.parseMessageForEcash(`Fixture message\n${token}`);
+    expect(addPending).toHaveBeenCalledExactlyOnceWith(token);
+    expect(useReceiveTokensStore().receiveData.tokensBase64).toBe(token);
   });
 });
 

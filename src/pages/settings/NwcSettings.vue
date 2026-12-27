@@ -14,10 +14,10 @@
           }}</q-item-label>
         </q-item-section>
         <q-item-section side>
-          <q-toggle v-model="enableNwc" color="primary" />
+          <q-toggle v-model="nwcEnabled" color="primary" />
         </q-item-section>
       </q-item>
-      <template v-if="enableNwc">
+      <template v-if="nwcEnabled">
         <q-item class="q-pt-none">
           <q-item-section>
             <q-item-label caption>{{
@@ -100,31 +100,12 @@ export default defineComponent({
       "showNWCDialog",
       "showNWCData",
     ]),
-    enableNwc: {
-      get() {
-        return this.nwcEnabled;
-      },
-      set(value) {
-        this.nwcEnabled = value;
-      },
-    },
   },
-  watch: {
-    enableNwc: function () {
-      if (this.enableNwc) {
-        this.listenToNWCCommands();
-      } else {
-        this.unsubscribeNWC();
-      }
-    },
+  mounted() {
+    this.listenToNWCCommands();
   },
   methods: {
-    ...mapActions(useNWCStore, [
-      "generateNWCConnection",
-      "listenToNWCCommands",
-      "unsubscribeNWC",
-      "getConnectionString",
-    ]),
+    ...mapActions(useNWCStore, ["listenToNWCCommands", "getConnectionString"]),
     showNWCEntry: async function (connection) {
       this.showNWCData = {
         connection,

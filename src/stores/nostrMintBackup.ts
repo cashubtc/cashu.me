@@ -2,19 +2,13 @@ import { defineStore } from "pinia";
 import { useLocalStorage } from "@vueuse/core";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { getPublicKey } from "nostr-tools";
+import { finalizeEvent, getPublicKey, nip44, sortEvents } from "nostr-tools";
 import { mnemonicToSeedSync } from "@scure/bip39";
-import NDK, {
-  NDKEvent,
-  NDKFilter,
-  NDKPrivateKeySigner,
-} from "@nostr-dev-kit/ndk";
-import { nip44 } from "nostr-tools";
-import { useWalletStore } from "./wallet";
-import { useMintsStore } from "./mints";
-import { useNostrStore } from "./nostr";
-import { notify, notifyError, notifySuccess } from "../js/notify";
-import { useSettingsStore } from "./settings";
+import { publishRelayEvent, queryRelayEvents } from "src/js/nostr-relays";
+import { notify, notifyError, notifySuccess } from "src/js/notify";
+import { useMintsStore } from "src/stores/mints";
+import { useSettingsStore } from "src/stores/settings";
+import { useWalletStore } from "src/stores/wallet";
 
 // NIP kind for mint backup events
 const MINT_BACKUP_KIND = 30078;
@@ -143,23 +137,11 @@ export const useNostrMintBackupStore = defineStore("nostrMintBackup", {
           await this.initializeBackupKeys();
         }
 
-        const settingsStore = useSettingsStore();
-        const mintsStore = useMintsStore();
-
-        // Check if relays are configured
-        if (
-          !settingsStore.defaultNostrRelays ||
-          settingsStore.defaultNostrRelays.length === 0
-        ) {
-          const errorMsg = "No Nostr relays configured";
-          console.error(errorMsg);
-          if (verbose) {
-            notifyError(`Failed to backup mint list to Nostr: ${errorMsg}`);
-          }
-          throw new Error(errorMsg);
+        if (!settingsStore.defaultNostrRelays.length) {
+          throw new Error("No Nostr relays configured");
         }
 
-        const currentMints = mintsStore.mints.map((mint) => mint.url);
+        const currentMints = this.currentMintUrls;
 
         if (currentMints.length === 0) {
           console.log("No mints to backup");
@@ -172,38 +154,27 @@ export const useNostrMintBackupStore = defineStore("nostrMintBackup", {
           timestamp: Math.floor(Date.now() / 1000),
         };
 
-        // Encrypt the backup data
+        const privateKey = hexToBytes(this.mintBackupPrivateKey);
         const conversationKey = nip44.v2.utils.getConversationKey(
-          hexToBytes(this.mintBackupPrivateKey),
+          privateKey,
           this.mintBackupPublicKey
         );
-        const encryptedContent = nip44.v2.encrypt(
-          JSON.stringify(backupData),
-          conversationKey
+        const event = finalizeEvent(
+          {
+            kind: MINT_BACKUP_KIND,
+            created_at: backupData.timestamp,
+            tags: [
+              ["d", "mint-list"],
+              ["client", "cashu.me"],
+            ],
+            content: nip44.v2.encrypt(
+              JSON.stringify(backupData),
+              conversationKey
+            ),
+          },
+          privateKey
         );
-
-        // Create NDK instance
-        const ndk = new NDK({
-          explicitRelayUrls: settingsStore.defaultNostrRelays,
-          signer: new NDKPrivateKeySigner(this.mintBackupPrivateKey),
-        });
-
-        await ndk.connect();
-
-        // Create the event
-        const event = new NDKEvent(ndk);
-        event.kind = MINT_BACKUP_KIND;
-        event.content = encryptedContent;
-        event.tags = [
-          ["d", "mint-list"], // replaceable event identifier
-          ["client", "cashu.me"],
-        ];
-        event.created_at = backupData.timestamp;
-        event.pubkey = this.mintBackupPublicKey;
-
-        // Sign and publish
-        await event.sign();
-        await event.publish();
+        await publishRelayEvent(settingsStore.defaultNostrRelays, event);
 
         this.lastBackupTimestamp = backupData.timestamp;
         if (verbose) {
@@ -234,79 +205,48 @@ export const useNostrMintBackupStore = defineStore("nostrMintBackup", {
       try {
         const settingsStore = useSettingsStore();
 
-        // Derive keys from provided mnemonic
-        const { publicKeyHex } = await this.initializeBackupKeysFromMnemonic(
-          mnemonic
+        const { privateKeyHex, publicKeyHex } =
+          await this.initializeBackupKeysFromMnemonic(mnemonic);
+        const events = await queryRelayEvents(
+          settingsStore.defaultNostrRelays,
+          {
+            kinds: [MINT_BACKUP_KIND],
+            authors: [publicKeyHex],
+            "#d": ["mint-list"],
+            limit: 10,
+          }
         );
-
-        // Create read-only NDK instance
-        const ndk = new NDK({
-          explicitRelayUrls: settingsStore.defaultNostrRelays,
-        });
-
-        await ndk.connect();
-
-        // Search for mint backup events from this pubkey
-        const filter: NDKFilter = {
-          kinds: [MINT_BACKUP_KIND],
-          authors: [publicKeyHex],
-          "#d": ["mint-list"],
-          limit: 10,
-        };
-
-        const events = await ndk.fetchEvents(filter);
-        console.log(`Found ${events.size} mint backup events`);
-
-        const allDiscoveredMints: DiscoveredMint[] = [];
-
-        for (const event of events) {
+        // The latest mint list replaces earlier backups across relays.
+        const [event] = sortEvents(events);
+        let discoveredMints: DiscoveredMint[] = [];
+        if (event) {
           try {
-            // Decrypt event content
-            const { privateKeyHex } =
-              await this.initializeBackupKeysFromMnemonic(mnemonic);
             const conversationKey = nip44.v2.utils.getConversationKey(
               hexToBytes(privateKeyHex),
               publicKeyHex
             );
-            const decryptedContent = nip44.v2.decrypt(
-              event.content,
-              conversationKey
+            const { mints, timestamp }: MintBackupData = JSON.parse(
+              nip44.v2.decrypt(event.content, conversationKey)
             );
-
-            const backupData: MintBackupData = JSON.parse(decryptedContent);
-
-            // Add discovered mints
-            for (const mintUrl of backupData.mints) {
-              const existingMint = allDiscoveredMints.find(
-                (m) => m.url === mintUrl
-              );
-              if (!existingMint) {
-                allDiscoveredMints.push({
-                  url: mintUrl,
-                  timestamp: backupData.timestamp,
-                  selected: false,
-                });
-              } else if (backupData.timestamp > existingMint.timestamp) {
-                existingMint.timestamp = backupData.timestamp;
-              }
-            }
+            discoveredMints = [...new Set(mints)].map((url) => ({
+              url,
+              timestamp,
+              selected: false,
+            }));
           } catch (decryptError) {
             console.error("Failed to decrypt backup event:", decryptError);
           }
         }
 
-        // Sort by timestamp (newest first)
-        allDiscoveredMints.sort((a, b) => b.timestamp - a.timestamp);
+        this.discoveredMints = discoveredMints;
 
-        this.discoveredMints = allDiscoveredMints;
-
-        if (allDiscoveredMints.length > 0) {
-          notify(`Found ${allDiscoveredMints.length} mint(s) in Nostr backups`);
+        if (discoveredMints.length > 0) {
+          notify(`Found ${discoveredMints.length} mint(s) in Nostr backups`);
         } else {
           notify("No mint backups found on Nostr for this seed phrase");
         }
 
-        return allDiscoveredMints;
+        return discoveredMints;
       } catch (error) {
         console.error("Failed to search mints on Nostr:", error);
         notifyError(

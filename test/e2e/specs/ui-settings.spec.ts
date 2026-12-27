@@ -1,7 +1,19 @@
+import type { WebSocketRoute } from "@playwright/test";
+import {
+  finalizeEvent,
+  matchFilter,
+  nip04,
+  nip47,
+  utils,
+  verifyEvent,
+  type Event,
+  type Filter,
+} from "nostr-tools";
 import { expect, test } from "../fixtures/test";
 import { MINT_A_URL, MINT_B_URL } from "../fixtures/mint";
 import { WalletUi } from "../pages/WalletUi";
 import { disableAutomaticChecks } from "../fixtures/ui";
+import legacyNwc from "../../../src/stores/__tests__/fixtures/nwc.json";
 
 const privacyLabels = [
   "Check incoming invoice",
@@ -95,6 +107,139 @@ test("enables NWC, edits its allowance, copies and reopens the connection", asyn
   ).toHaveValue("250");
   await wallet.toggleSetting("Enable NWC", false);
   await expect(page.getByRole("spinbutton")).toHaveCount(0);
+});
+
+test("NWC restores a saved connection and keeps one listener across toggles and reload", async ({
+  page,
+}) => {
+  const wallet = new WalletUi(page);
+  const client = nip47.parseConnectionString(legacyNwc.connectionUri);
+  const key = utils.hexToBytes(client.secret);
+  const relayUrls = client.relays.map(utils.normalizeURL);
+  const requests = new Map<WebSocketRoute, { id: string; filter: Filter }>();
+  const published: Event[] = [];
+
+  await page.clock.setFixedTime((legacyNwc.request.created_at + 30) * 1000);
+  await page.addInitScript((settings) => {
+    if (sessionStorage.getItem("nwc-fixture-loaded")) return;
+    for (const [key, value] of Object.entries(settings))
+      localStorage.setItem(key, value);
+    sessionStorage.setItem("nwc-fixture-loaded", "true");
+  }, legacyNwc.localStorage);
+  await page.route("**/*", (route) => {
+    const host = new URL(route.request().url()).hostname;
+    return host === "127.0.0.1" || host === "localhost"
+      ? route.continue()
+      : route.abort("blockedbyclient");
+  });
+  await page.routeWebSocket("wss://**/*", (socket) => {
+    if (!relayUrls.includes(socket.url())) return socket.close();
+    socket.onClose(() => requests.delete(socket));
+    socket.onMessage((message) => {
+      const frame = JSON.parse(message.toString()) as
+        | ["REQ", string, Filter]
+        | ["CLOSE", string]
+        | ["EVENT", Event];
+      if (frame[0] === "REQ") {
+        const [, id, filter] = frame;
+        if (filter.kinds?.includes(23194)) requests.set(socket, { id, filter });
+        for (const event of published.filter((event) =>
+          matchFilter(filter, event)
+        )) {
+          socket.send(JSON.stringify(["EVENT", id, event]));
+        }
+        socket.send(JSON.stringify(["EOSE", id]));
+      } else if (frame[0] === "CLOSE") {
+        if (requests.get(socket)?.id === frame[1]) requests.delete(socket);
+      } else if (frame[0] === "EVENT") {
+        published.push(frame[1]);
+        socket.send(JSON.stringify(["OK", frame[1].id, true, ""]));
+      }
+    });
+  });
+
+  const send = (event: Event) => {
+    expect(requests.size).toBe(relayUrls.length);
+    for (const [socket, { id, filter }] of requests) {
+      expect(filter.authors).toEqual([legacyNwc.request.pubkey]);
+      expect(filter["#p"]).toEqual([client.pubkey]);
+      expect(matchFilter(filter, event)).toBe(true);
+      socket.send(JSON.stringify(["EVENT", id, event]));
+    }
+  };
+  const responseEvents = () => published.filter(({ kind }) => kind === 23195);
+  const expectReply = (event: Event, request: Event) => {
+    expect(event).toMatchObject({
+      pubkey: client.pubkey,
+      tags: [
+        ["p", request.pubkey],
+        ["e", request.id],
+      ],
+    });
+    expect(verifyEvent(event)).toBe(true);
+    return JSON.parse(nip04.decrypt(key, client.pubkey, event.content));
+  };
+  const infoRequest = (offset: number) =>
+    finalizeEvent(
+      {
+        kind: 23194,
+        created_at: legacyNwc.request.created_at + offset,
+        tags: legacyNwc.request.tags,
+        content: legacyNwc.request.content,
+      },
+      key
+    );
+
+  await wallet.settings("nwc");
+  await expect.poll(() => requests.size).toBe(relayUrls.length);
+  await expect
+    .poll(() => published.filter(({ kind }) => kind === 13194).length)
+    .toBe(relayUrls.length);
+  const info = published.find(({ kind }) => kind === 13194)!;
+  expect(info).toMatchObject({
+    pubkey: client.pubkey,
+    content: legacyNwc.expectedResponse.result.methods.join(" "),
+    tags: [],
+  });
+  expect(verifyEvent(info)).toBe(true);
+
+  send(legacyNwc.request);
+  await expect.poll(() => responseEvents().length).toBe(relayUrls.length);
+  expect(expectReply(responseEvents()[0], legacyNwc.request)).toEqual(
+    legacyNwc.expectedResponse
+  );
+
+  await wallet.toggleSetting("Enable NWC", false);
+  await expect.poll(() => requests.size).toBe(0);
+  await wallet.toggleSetting("Enable NWC", true);
+  await expect.poll(() => requests.size).toBe(relayUrls.length);
+  send(legacyNwc.request);
+  const afterToggle = infoRequest(1);
+  send(afterToggle);
+  await expect.poll(() => responseEvents().length).toBe(2 * relayUrls.length);
+  expect(expectReply(responseEvents().at(-1)!, afterToggle)).toEqual(
+    legacyNwc.expectedResponse
+  );
+
+  requests.clear();
+  await page.reload();
+  await expect.poll(() => requests.size).toBe(relayUrls.length);
+  send(afterToggle);
+  const afterReload = infoRequest(2);
+  send(afterReload);
+  await expect.poll(() => responseEvents().length).toBe(3 * relayUrls.length);
+  expect(expectReply(responseEvents().at(-1)!, afterReload)).toEqual(
+    legacyNwc.expectedResponse
+  );
+
+  await page
+    .locator("i")
+    .filter({ hasText: /^qr_code$/ })
+    .click();
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    legacyNwc.connectionUri
+  );
 });
 
 test("generates and browses P2PK keys and enables quick access", async ({

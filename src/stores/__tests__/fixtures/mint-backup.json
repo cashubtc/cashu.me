@@ -1,0 +1,19 @@
+{
+  "mnemonic": "beef pass agree choice donor anxiety expect little beef pass agree chunk",
+  "event": {
+    "created_at": 1796564230,
+    "content": "Aio6Ybl5cXr9W0MdwKm/pQZ9580aRSmX1Tguqerx13MEURmCBOTQ33ggCV4I/FWfYdjO+Lty517pp8GYCk+Zj7qHpsgQ7GuCl47g2O8/RvQnMTMgtDhkCtb7RVz/e0xDeGQ3aaEIj4mgMHpSFWI+2BKGH/eI7iYhSp6tT7aGEYX1Wbs=",
+    "tags": [
+      ["d", "mint-list"],
+      ["client", "cashu.me"]
+    ],
+    "kind": 30078,
+    "pubkey": "270db054a6eb23ca113dcf985831a97433b71d74faaee216d8d7b6bd8508cf70",
+    "id": "0f8655792f84b4ebd1a2225090d89bdbe1acb0b818baf820a95d9ad0afdd2f19",
+    "sig": "3e4b1ec1bb5937380e432bf84f0d8b05ccc8a7ab21b2f54b97cf12f954a28fa5b0795913773e6675e6080386b99f923bf9ba9ad0c69cb57c38519d10c6824068"
+  },
+  "expectedBackup": {
+    "mints": ["https://mint.example"],
+    "timestamp": 1796564230
+  }
+}

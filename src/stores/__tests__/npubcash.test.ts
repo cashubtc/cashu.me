@@ -1,4 +1,5 @@
-import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { createLocalNostrSigner } from "src/js/nostr-signers";
+import { verifyEvent } from "nostr-tools";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
@@ -58,6 +59,47 @@ class MockQuoteWebSocket {
     this.readyState = MockQuoteWebSocket.CLOSED;
     this.onclose?.();
   }
+}
+
+async function selectTestSigner() {
+  const signer = createLocalNostrSigner(new Uint8Array(32).fill(1));
+  const nostr = useNostrStore();
+  nostr.signer = signer;
+  nostr.pubkey = await signer.getPublicKey();
+  nostr.initialized = true;
+  return nostr.pubkey;
+}
+
+function expectNip98Token(
+  token: string,
+  pubkey: string,
+  url: string,
+  method: string
+) {
+  expect(token).toMatch(/^[A-Za-z0-9+/]+={0,2}$/);
+  const event = JSON.parse(atob(token));
+  expect(event).toMatchObject({
+    kind: 27235,
+    pubkey,
+    content: "",
+    tags: [
+      ["u", url],
+      ["method", method],
+    ],
+  });
+  expect(Math.abs(event.created_at - Date.now() / 1000)).toBeLessThanOrEqual(1);
+  expect(verifyEvent(event)).toBe(true);
+  return event;
+}
+
+function expectNostrAuthorization(
+  authorization: string,
+  pubkey: string,
+  url: string,
+  method: string
+) {
+  expect(authorization).toMatch(/^Nostr /);
+  expectNip98Token(authorization.slice("Nostr ".length), pubkey, url, method);
 }
 
 describe("npub.cash store", () => {
@@ -253,7 +295,7 @@ describe("npub.cash store", () => {
   });
 
   it("initializes the signer before assigning an address", async () => {
-    const signer = new NDKPrivateKeySigner("1".padStart(64, "0"));
+    const signer = createLocalNostrSigner(new Uint8Array(32).fill(1));
     const nostrStore = useNostrStore();
     nostrStore.pubkey = "";
     vi.spyOn(nostrStore, "initSignerIfNotSet").mockImplementation(async () => {
@@ -261,7 +303,7 @@ describe("npub.cash store", () => {
         return;
       }
       nostrStore.signer = signer;
-      nostrStore.pubkey = (await signer.user()).pubkey;
+      nostrStore.pubkey = await signer.getPublicKey();
       nostrStore.initialized = true;
     });
 
@@ -307,12 +349,57 @@ describe("npub.cash store", () => {
     expect(store.address).toMatch(/^npub1.+@npub\.cash$/);
   });
 
+  it("generates a fresh bare NIP-98 token with the selected account", async () => {
+    vi.useFakeTimers();
+    const pubkey = await selectTestSigner();
+    const store = useNpubCashStore();
+    const url = "https://cash.example/api/v2/user/info";
+    const first = expectNip98Token(
+      await store.generateNip98Event(url, "GET"),
+      pubkey,
+      url,
+      "GET"
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    const second = expectNip98Token(
+      await store.generateNip98Event(url, "GET"),
+      pubkey,
+      url,
+      "GET"
+    );
+    expect(second.created_at).toBe(first.created_at + 2);
+    expect(second.id).not.toBe(first.id);
+  });
+
+  it("sends one Nostr authorization prefix and signs the supplied HTTP URL and method", async () => {
+    const pubkey = await selectTestSigner();
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", request);
+    const authUrl = "https://cash.example/api/v2/user/username";
+    const url = `${authUrl}?source=wallet`;
+    const options = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "fixture" }),
+    };
+
+    await useNpubCashStore().sendAuthedRequest(url, options, authUrl);
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(url, {
+      ...options,
+      headers: { ...options.headers, authorization: expect.any(String) },
+    });
+    const headers = new Headers(request.mock.calls[0][1]?.headers);
+    expectNostrAuthorization(
+      headers.get("authorization")!,
+      pubkey,
+      authUrl,
+      "POST"
+    );
+  });
+
   it("initializes only through canonical npub.cash v2 routes", async () => {
-    const signer = new NDKPrivateKeySigner("1".padStart(64, "0"));
-    const nostrStore = useNostrStore();
-    nostrStore.signer = signer;
-    nostrStore.pubkey = (await signer.user()).pubkey;
-    nostrStore.initialized = true;
+    const pubkey = await selectTestSigner();
 
     const mintUrl = "https://mint.example";
     const mintsStore = useMintsStore();
@@ -332,7 +419,7 @@ describe("npub.cash store", () => {
                 user: {
                   lockQuote: false,
                   mintUrl,
-                  pubkey: nostrStore.pubkey,
+                  pubkey,
                 },
               },
             })
@@ -521,11 +608,9 @@ describe("npub.cash store", () => {
 
   it("authenticates realtime updates and debounces quote synchronization", async () => {
     vi.useFakeTimers();
+    const pubkey = await selectTestSigner();
     const store = useNpubCashStore();
     store.enabled = true;
-    const generateToken = vi
-      .spyOn(store, "generateNip98Event")
-      .mockResolvedValue("signed-event");
     const synchronize = vi
       .spyOn(store, "synchronizeQuotes")
       .mockResolvedValue();
@@ -533,23 +618,24 @@ describe("npub.cash store", () => {
     store.startQuoteUpdates();
     const socket = MockQuoteWebSocket.instances[0];
     socket.open();
+    const authUrl =
+      "https://npub.cash/api/v2/ws/quote?challenge=fixture%2Bvalue";
+    const method = "get";
     socket.message({
       type: "challenge",
       payload: {
-        url: "wss://npub.cash/api/v2/ws/quote",
-        method: "GET",
+        url: authUrl,
+        method,
       },
     });
     await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
 
-    expect(generateToken).toHaveBeenCalledWith(
-      "wss://npub.cash/api/v2/ws/quote",
-      "GET"
-    );
-    expect(JSON.parse(socket.sent[0])).toEqual({
+    const response = JSON.parse(socket.sent[0]);
+    expect(response).toEqual({
       type: "challenge-response",
-      payload: "Nostr signed-event",
+      payload: expect.any(String),
     });
+    expectNostrAuthorization(response.payload, pubkey, authUrl, method);
 
     socket.message({ type: "update", payload: { quoteId: "zap-1" } });
     socket.message({ type: "update", payload: { quoteId: "zap-2" } });
@@ -559,12 +645,10 @@ describe("npub.cash store", () => {
     expect(synchronize).toHaveBeenCalledOnce();
   });
 
-  it("supports the documented top-level WebSocket auth protocol", async () => {
+  it("authenticates the top-level WebSocket challenge", async () => {
+    const pubkey = await selectTestSigner();
     const store = useNpubCashStore();
     store.enabled = true;
-    const generateToken = vi
-      .spyOn(store, "generateNip98Event")
-      .mockResolvedValue("signed-event");
 
     store.startQuoteUpdates();
     const socket = MockQuoteWebSocket.instances[0];
@@ -572,11 +656,14 @@ describe("npub.cash store", () => {
     socket.message({ type: "challenge", challenge: "nonce" });
     await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
 
-    expect(JSON.parse(socket.sent[0])).toEqual({
+    const response = JSON.parse(socket.sent[0]);
+    expect(response).toEqual({
       type: "auth",
-      token: "Nostr signed-event",
+      token: expect.any(String),
     });
-    expect(generateToken).toHaveBeenCalledWith(
+    expectNostrAuthorization(
+      response.token,
+      pubkey,
       "wss://npub.cash/api/v2/ws/quote",
       "GET"
     );
