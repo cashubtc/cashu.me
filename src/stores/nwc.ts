@@ -65,6 +65,17 @@ const NWCKind = {
 const NWC_SUBSCRIPTION_WINDOW_SECONDS = 86400; // 24 hours
 const NWC_MAX_TRACKED_REQUEST_IDS = 1000;
 
+// The invoice history also holds on-chain addresses and bolt12 offers, which
+// have no bolt11 payment hash.
+function bolt11PaymentHash(request: string): string | undefined {
+  try {
+    return decodeBolt11(request).sections.find((s) => s.name === "payment_hash")
+      ?.value;
+  } catch {
+    return undefined;
+  }
+}
+
 export const useNWCStore = defineStore("nwc", {
   state: () => ({
     nwcEnabled: useLocalStorage<boolean>("cashu.nwc.enabled", false),
@@ -289,12 +300,7 @@ export const useNWCStore = defineStore("nwc", {
       const invoiceHistory = walletStore.invoiceHistory;
 
       for (const inv of invoiceHistory) {
-        const decoded = decodeBolt11(nwcCommand.params.invoice);
-        // @ts-ignore
-        const invHash = decoded.sections.find(
-          (s) => s.name === "payment_hash"
-        )?.value;
-        if (invHash === hash) {
+        if (bolt11PaymentHash(inv.request) === hash) {
           return {
             result_type: nwcCommand.method,
             result: this.mapToNwcTransaction(inv),
